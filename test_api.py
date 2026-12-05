@@ -2,7 +2,7 @@ import random
 
 import requests
 
-from unifi import connect
+from unifi import client_body, connect
 
 
 def generate_random_mac():
@@ -47,12 +47,7 @@ def main():
 
     user_url = controller.network_api("rest/user")
     random_mac = generate_random_mac()
-    test_data = {
-        "mac": random_mac,
-        "name": "testytest",
-        "use_fixedip": False,
-        "local_dns_record_enabled": False,
-    }
+    test_data = client_body("testytest", None, None, None, mac=random_mac)
     response = controller.session.post(user_url, json=test_data)
     if response.status_code == 200:
         print("/rest/user endpoint is accessible.")

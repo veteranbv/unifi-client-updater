@@ -1,6 +1,6 @@
 import csv
 
-from unifi import connect
+from unifi import client_body, connect
 
 
 def main():
@@ -18,36 +18,18 @@ def main():
             note = row.get("note")
             client = next((item for item in existing_clients if item["mac"] == mac_address), None)
             if client:
-                update_data = {
-                    "name": name,
-                    "use_fixedip": bool(fixed_ip),
-                    "fixed_ip": fixed_ip if fixed_ip else "",
-                    "local_dns_record_enabled": bool(local_dns),
-                    "local_dns_record": local_dns if local_dns else "",
-                    "noted": bool(note),
-                    "note": note if note else "",
-                }
+                body = client_body(name, fixed_ip, local_dns, note)
                 response = controller.session.put(
                     controller.network_api(f"rest/user/{client['_id']}"),
-                    json=update_data,
+                    json=body,
                 )
-                response.raise_for_status()
             else:
-                create_data = {
-                    "mac": mac_address,
-                    "name": name,
-                    "use_fixedip": bool(fixed_ip),
-                    "fixed_ip": fixed_ip if fixed_ip else "",
-                    "local_dns_record_enabled": bool(local_dns),
-                    "local_dns_record": local_dns if local_dns else "",
-                    "noted": bool(note),
-                    "note": note if note else "",
-                }
+                body = client_body(name, fixed_ip, local_dns, note, mac=mac_address)
                 response = controller.session.post(
                     controller.network_api("rest/user"),
-                    json=create_data,
+                    json=body,
                 )
-                response.raise_for_status()
+            response.raise_for_status()
 
 
 if __name__ == "__main__":
