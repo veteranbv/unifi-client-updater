@@ -2,7 +2,6 @@ import os
 from urllib.parse import urlparse
 
 import requests
-import urllib3
 from dotenv import load_dotenv
 
 
@@ -36,7 +35,6 @@ def connect():
     if token.startswith("TOKEN="):
         token = token[len("TOKEN="):]
 
-    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     session = requests.Session()
     session.verify = False
     session.cookies.set("TOKEN", token, domain=host, path="/")

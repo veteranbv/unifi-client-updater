@@ -77,7 +77,6 @@ class SessionOwnerTests(unittest.TestCase):
             "UDM_SITE",
             "verify=False",
             "session.verify",
-            "InsecureRequestWarning",
             "cookies.set",
             "load_dotenv",
         )
@@ -90,6 +89,18 @@ class SessionOwnerTests(unittest.TestCase):
                 if needle in text:
                     hits.append(
                         f"{path.name} contains {needle}. Call unifi.connect() instead of copying session setup."
+                    )
+        self.assertEqual(hits, [])
+
+    def test_unverified_https_warning_is_not_silenced(self):
+        root = Path(__file__).resolve().parents[1]
+        hits = []
+        for path in sorted(root.glob("*.py")):
+            for lineno, line in enumerate(path.read_text().splitlines(), 1):
+                if "InsecureRequestWarning" in line or "disable_warnings" in line:
+                    hits.append(
+                        f"{path.name}:{lineno} silences InsecureRequestWarning. "
+                        "Leave the warning. unifi.connect() is where verify is set."
                     )
         self.assertEqual(hits, [])
 
