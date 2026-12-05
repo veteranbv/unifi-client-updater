@@ -1,3 +1,4 @@
+import csv
 import os
 from urllib.parse import urlparse
 
@@ -40,3 +41,17 @@ def connect():
     session.cookies.set("TOKEN", token, domain=host, path="/")
     session.headers["X-Csrf-Token"] = values["CSRF_TOKEN"]
     return Controller(url, values["UDM_SITE"], session)
+
+
+CLIENT_COLUMNS = ["mac", "name", "fixed_ip", "use_fixedip", "ip"]
+
+
+def write_csv(path, rows, leading):
+    keys = set()
+    for row in rows:
+        keys.update(row.keys())
+    fieldnames = list(leading) + sorted(keys - set(leading))
+    with open(path, "w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
