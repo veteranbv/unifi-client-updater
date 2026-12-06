@@ -46,6 +46,21 @@ def connect():
 CLIENT_COLUMNS = ["mac", "name", "fixed_ip", "use_fixedip", "ip"]
 
 
+def client_body(name, fixed_ip, local_dns, note, mac=None):
+    body = {
+        "name": name,
+        "use_fixedip": bool(fixed_ip),
+        "fixed_ip": fixed_ip if fixed_ip else "",
+        "local_dns_record_enabled": bool(local_dns),
+        "local_dns_record": local_dns if local_dns else "",
+        "noted": bool(note),
+        "note": note if note else "",
+    }
+    if mac is not None:
+        body = {"mac": mac, **body}
+    return body
+
+
 def write_csv(path, rows, leading):
     keys = set()
     for row in rows:
