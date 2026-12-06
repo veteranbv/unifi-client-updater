@@ -115,10 +115,10 @@ UniFi Client Manager is a Python project that provides a set of scripts to autom
 
 ### Retrieving UniFi Devices
 
-1. Run the `get_unifi_clients.py` script:
+1. Run the `get_unifi_devices.py` script:
 
     ```bash
-    python get_unifi_clients.py
+    python get_unifi_devices.py
     ```
 
     The script will retrieve the list of UniFi devices from the UniFi Controller API and save the information to a CSV file (`unifi_devices.csv`) in the `data` directory. You can modify the script to reduce or customize what fields are saved to the CSV file.
@@ -144,7 +144,7 @@ unifi-client-manager/
 ├── forget_devices_unifi.py
 ├── get_active_clients.py
 ├── get_historic_clients.py
-├── get_unifi_clients.py
+├── get_unifi_devices.py
 ├── test_api.py
 ├── update_clients.py
 └── data/
