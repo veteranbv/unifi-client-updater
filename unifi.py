@@ -1,0 +1,42 @@
+import os
+from urllib.parse import urlparse
+
+import requests
+from dotenv import load_dotenv
+
+
+class Controller:
+    def __init__(self, url, site, session):
+        self.url = url
+        self.site = site
+        self.session = session
+
+    def network_api(self, suffix):
+        return f"{self.url}/proxy/network/api/s/{self.site}/{suffix}"
+
+    def network_v2(self, suffix):
+        return f"{self.url}/proxy/network/v2/api/site/{self.site}/{suffix}"
+
+
+def connect():
+    load_dotenv()
+    names = ("UDM_URL", "UDM_SITE", "CSRF_TOKEN", "SESSION_COOKIE")
+    values = {name: os.getenv(name) for name in names}
+    missing = [name for name in names if not values[name]]
+    if missing:
+        raise ValueError("Missing environment variables: " + ", ".join(missing))
+
+    url = values["UDM_URL"].rstrip("/")
+    host = urlparse(url).hostname
+    if not host:
+        raise ValueError("UDM_URL must include a host")
+
+    token = values["SESSION_COOKIE"]
+    if token.startswith("TOKEN="):
+        token = token[len("TOKEN="):]
+
+    session = requests.Session()
+    session.verify = False
+    session.cookies.set("TOKEN", token, domain=host, path="/")
+    session.headers["X-Csrf-Token"] = values["CSRF_TOKEN"]
+    return Controller(url, values["UDM_SITE"], session)
