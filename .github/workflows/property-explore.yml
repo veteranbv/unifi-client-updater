@@ -1,0 +1,67 @@
+name: property-explore
+
+on:
+  schedule:
+    - cron: '37 5 * * 0'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Optional non-negative integer seed for reproduction
+        required: false
+        type: string
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: property-explore-${{ github.event_name }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  explore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements-dev.txt
+      - name: Run rotating-seed property exploration
+        env:
+          HYPOTHESIS_PROFILE: explore
+          HYPOTHESIS_MAX_EXAMPLES: '500'
+          INPUT_SEED: ${{ inputs.seed }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_SEED}" ]; then
+            if [[ ! "${INPUT_SEED}" =~ ^[0-9]+$ ]]; then
+              echo "::error::Input seed must be a non-negative integer."
+              exit 1
+            fi
+            seed="${INPUT_SEED}"
+          else
+            seed="$(date -u +%Y%m%d)"
+          fi
+          echo "Hypothesis UTC-date exploration seed: ${seed}"
+          echo "HYPOTHESIS_MAX_EXAMPLES=${HYPOTHESIS_MAX_EXAMPLES}"
+          collected="$(python3 -m pytest --collect-only -q tests/test_properties.py | grep -c '^tests/test_properties\.py::' || true)"
+          echo "Collected property tests: ${collected}"
+          if [ "${collected}" -le 0 ]; then
+            echo "::error::Zero property tests collected in tests/test_properties.py"
+            exit 1
+          fi
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "## Property Exploration"
+              echo "- Seed: \`${seed}\`"
+              echo "- Max examples: \`${HYPOTHESIS_MAX_EXAMPLES}\`"
+              echo "- Reproduce locally: \`HYPOTHESIS_PROFILE=explore HYPOTHESIS_MAX_EXAMPLES=${HYPOTHESIS_MAX_EXAMPLES} python3 -m pytest -v tests/test_properties.py --hypothesis-seed=${seed}\`"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          python3 -m pytest -v tests/test_properties.py --hypothesis-seed="${seed}"

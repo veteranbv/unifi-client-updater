@@ -1,35 +1,250 @@
+import argparse
 import csv
+from dataclasses import dataclass
 
-from unifi import client_body, connect
+from unifi import client_body, client_matches_body, connect, normalize_mac, validate_ip
 
 
-def main():
-    controller = connect()
-    response = controller.session.get(controller.network_api("stat/sta"))
-    response.raise_for_status()
-    existing_clients = response.json()["data"]
+@dataclass(frozen=True)
+class ClientSpec:
+    mac: str
+    name: str
+    fixed_ip: str
+    local_dns: str
+    note: str
 
-    with open("data/client_list.csv", newline="") as csv_file:
-        for row in csv.DictReader(csv_file):
-            mac_address = row["mac_address"]
-            name = row["name"]
-            fixed_ip = row.get("fixed_ip")
-            local_dns = row.get("local_dns")
-            note = row.get("note")
-            client = next((item for item in existing_clients if item["mac"] == mac_address), None)
-            if client:
-                body = client_body(name, fixed_ip, local_dns, note)
-                response = controller.session.put(
-                    controller.network_api(f"rest/user/{client['_id']}"),
-                    json=body,
+
+@dataclass(frozen=True)
+class ClientAction:
+    kind: str  # "noop" | "update" | "create"
+    mac: str
+    client_id: str | None
+    body: dict
+
+
+@dataclass(frozen=True)
+class ReconciliationSummary:
+    dry_run: bool
+    created: tuple[str, ...]
+    updated: tuple[str, ...]
+    skipped: tuple[str, ...]
+
+
+def parse_client_rows(rows, fieldnames=None):
+    """Validate and normalize all client CSV rows up front before any API write."""
+    if fieldnames is not None:
+        required = {"mac_address", "name"}
+        missing_cols = sorted(required - set(fieldnames))
+        if missing_cols:
+            raise ValueError("Missing required CSV columns: " + ", ".join(missing_cols))
+
+    specs = []
+    seen_macs = set()
+    for index, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            raise ValueError(f"Row {index}: expected mapping")
+        if None in row:
+            raise ValueError(f"Row {index}: contains unexpected extra columns")
+        raw_mac = row.get("mac_address")
+        raw_name = row.get("name")
+        try:
+            mac = normalize_mac(raw_mac)
+            fixed_ip = validate_ip(row.get("fixed_ip"))
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                raise ValueError("Client name must be a non-empty string")
+            name = raw_name.strip()
+            raw_dns = row.get("local_dns")
+            if raw_dns is not None and not isinstance(raw_dns, str):
+                raise ValueError("local_dns must be a string or None")
+            raw_note = row.get("note")
+            if raw_note is not None and not isinstance(raw_note, str):
+                raise ValueError("note must be a string or None")
+            local_dns = raw_dns.strip() if raw_dns else ""
+            note = raw_note.strip() if raw_note else ""
+        except ValueError as exc:
+            raise ValueError(f"Row {index}: {exc}") from exc
+
+        if mac in seen_macs:
+            raise ValueError(f"Row {index}: duplicate MAC address {mac}")
+        seen_macs.add(mac)
+        specs.append(
+            ClientSpec(
+                mac=mac,
+                name=name,
+                fixed_ip=fixed_ip,
+                local_dns=local_dns,
+                note=note,
+            )
+        )
+    return specs
+
+
+def load_client_csv(csv_path):
+    with open(csv_path, encoding="utf-8", newline="") as csv_file:
+        reader = csv.DictReader(csv_file)
+        if reader.fieldnames is None:
+            raise ValueError("CSV file is empty or missing a header row")
+        return parse_client_rows(reader, fieldnames=reader.fieldnames)
+
+
+def plan_client_updates(desired_specs, existing_clients):
+    """Compute a deterministic create/update/noop plan without mutating remote state."""
+    existing_by_mac = {}
+    for item in existing_clients:
+        if not isinstance(item, dict):
+            continue
+        raw_mac = item.get("mac")
+        if not isinstance(raw_mac, str) or not raw_mac.strip():
+            continue
+        try:
+            mac = normalize_mac(raw_mac)
+        except ValueError:
+            continue
+        if mac in existing_by_mac and existing_by_mac[mac].get("_id") != item.get("_id"):
+            raise ValueError(f"Duplicate existing client records for MAC {mac}")
+        existing_by_mac[mac] = item
+
+    actions = []
+    seen_macs = set()
+    for spec in desired_specs:
+        mac = normalize_mac(spec.mac)
+        if mac in seen_macs:
+            raise ValueError(f"Duplicate MAC address in desired specs: {mac}")
+        seen_macs.add(mac)
+
+        existing = existing_by_mac.get(mac)
+        if existing is not None:
+            client_id = existing.get("_id")
+            if not isinstance(client_id, str) or not client_id.strip():
+                raise ValueError(f"Existing client {mac} is missing _id")
+            body = client_body(spec.name, spec.fixed_ip, spec.local_dns, spec.note)
+            if client_matches_body(existing, body):
+                actions.append(
+                    ClientAction(
+                        kind="noop",
+                        mac=mac,
+                        client_id=client_id.strip(),
+                        body=body,
+                    )
                 )
             else:
-                body = client_body(name, fixed_ip, local_dns, note, mac=mac_address)
-                response = controller.session.post(
-                    controller.network_api("rest/user"),
-                    json=body,
+                actions.append(
+                    ClientAction(
+                        kind="update",
+                        mac=mac,
+                        client_id=client_id.strip(),
+                        body=body,
+                    )
                 )
+        else:
+            body = client_body(
+                spec.name,
+                spec.fixed_ip,
+                spec.local_dns,
+                spec.note,
+                mac=mac,
+            )
+            actions.append(
+                ClientAction(
+                    kind="create",
+                    mac=mac,
+                    client_id=None,
+                    body=body,
+                )
+            )
+    return actions
+
+
+def apply_client_plan(controller, actions, *, dry_run=False):
+    """Apply a planned reconciliation fail-fast, or preview without writes when dry_run=True."""
+    created = []
+    updated = []
+    skipped = []
+    created_macs = set()
+
+    if dry_run:
+        for action in actions:
+            if action.kind == "create":
+                created.append(action.mac)
+            elif action.kind == "update":
+                updated.append(action.mac)
+            elif action.kind == "noop":
+                skipped.append(action.mac)
+            else:
+                raise ValueError(f"Unknown action kind: {action.kind!r}")
+        return ReconciliationSummary(
+            dry_run=True,
+            created=tuple(created),
+            updated=tuple(updated),
+            skipped=tuple(skipped),
+        )
+
+    for action in actions:
+        if action.kind == "noop":
+            skipped.append(action.mac)
+            continue
+        if action.kind == "update":
+            if not action.client_id:
+                raise ValueError(f"Update action for {action.mac} is missing client_id")
+            response = controller.put(
+                controller.network_api(f"rest/user/{action.client_id}"),
+                json=action.body,
+            )
             response.raise_for_status()
+            updated.append(action.mac)
+        elif action.kind == "create":
+            if action.mac in created_macs:
+                raise ValueError(f"Refusing duplicate create for {action.mac}")
+            response = controller.post(
+                controller.network_api("rest/user"),
+                json=action.body,
+            )
+            response.raise_for_status()
+            created_macs.add(action.mac)
+            created.append(action.mac)
+        else:
+            raise ValueError(f"Unknown action kind: {action.kind!r}")
+
+    return ReconciliationSummary(
+        dry_run=False,
+        created=tuple(created),
+        updated=tuple(updated),
+        skipped=tuple(skipped),
+    )
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description="Reconcile UniFi clients from a CSV file.")
+    parser.add_argument(
+        "--csv",
+        default="data/client_list.csv",
+        help="Path to the desired client CSV file (default: data/client_list.csv).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate and plan changes without sending PUT or POST writes.",
+    )
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    desired_specs = load_client_csv(args.csv)
+
+    with connect() as controller:
+        response = controller.get(controller.network_api("rest/user"))
+        response.raise_for_status()
+        existing_clients = response.json()["data"]
+        actions = plan_client_updates(desired_specs, existing_clients)
+        summary = apply_client_plan(controller, actions, dry_run=args.dry_run)
+
+    prefix = "Dry run" if summary.dry_run else "Applied"
+    print(
+        f"{prefix}: created={len(summary.created)} "
+        f"updated={len(summary.updated)} skipped={len(summary.skipped)}"
+    )
+    return summary
 
 
 if __name__ == "__main__":
