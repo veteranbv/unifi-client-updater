@@ -1,0 +1,8 @@
+-r requirements.txt
+hypothesis==6.177.1
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+pygments==2.21.0
+pytest==9.2.0
+sortedcontainers==2.4.0
