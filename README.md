@@ -10,7 +10,7 @@ UniFi Client Manager is a Python project that provides a set of scripts to autom
 
 ## Prerequisites
 
-- Python 3.x
+- Python 3.11 or later
 - `requests` library
 - `python-dotenv` library
 - `urllib3` library
@@ -87,6 +87,8 @@ UniFi Client Manager is a Python project that provides a set of scripts to autom
     ```
 
     The script will authenticate with the UDM SE, retrieve the existing client list, and update the client information based on the CSV file. If a client doesn't exist, it will be created.
+
+    The script stops at the first client that fails and prints its MAC address, its name and the controller's reason. Fix the cause and run it again. Clients that are already right are skipped.
 
 ### Forgetting Devices
 

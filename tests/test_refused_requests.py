@@ -3,6 +3,7 @@ import io
 import json
 import os
 import tempfile
+import traceback
 import unittest
 from unittest import mock
 
@@ -11,7 +12,7 @@ import requests
 import forget_devices_unifi
 import test_api
 import update_clients
-from unifi import Controller, UniFiRefusedError
+from unifi import Controller, UniFiError, UniFiRefusedError
 
 MAC_1 = "02:00:00:00:00:01"
 MAC_2 = "02:00:00:00:00:02"
@@ -96,10 +97,11 @@ class ScriptTests(unittest.TestCase):
             with (
                 mock.patch.object(update_clients, "connect", return_value=controller),
                 contextlib.redirect_stdout(output),
-                self.assertRaises(UniFiRefusedError),
+                self.assertRaises((UniFiError, requests.RequestException)) as caught,
             ):
                 update_clients.main(["--csv", path])
         self.assertEqual(output.getvalue(), "")
+        self.failure = caught.exception
         return sent(controller)
 
     def test_update_clients_stops_at_a_refused_write(self):
@@ -107,6 +109,42 @@ class ScriptTests(unittest.TestCase):
 
     def test_update_clients_writes_nothing_when_the_client_list_is_refused(self):
         self.assertEqual(self.update(answer(REFUSED), ok(), ok()), ["GET"])
+        self.assertIsInstance(self.failure, UniFiRefusedError)
+        self.assertFalse(hasattr(self.failure, "__notes__"))
+
+    def test_update_clients_names_the_client_that_failed(self):
+        existing = ok([{"_id": "id-2", "mac": MAC_2, "name": "old"}])
+        timeout = requests.ReadTimeout("read timed out")
+        for answers, line, error in (
+            (
+                (ok(), answer(REFUSED, 400)),
+                f"Failed to create {MAC_1} ('one'): api.err.Refused",
+                requests.HTTPError,
+            ),
+            (
+                (existing, ok(), answer(REFUSED, 400)),
+                f"Failed to update {MAC_2} ('two'): api.err.Refused",
+                requests.HTTPError,
+            ),
+            ((ok(), answer(REFUSED)), f"Failed to create {MAC_1} ('one')", UniFiRefusedError),
+            ((ok(), timeout), f"Failed to create {MAC_1} ('one')", requests.ReadTimeout),
+        ):
+            with self.subTest(line=line, error=error.__name__):
+                self.update(*answers)
+                self.assertIsInstance(self.failure, error)
+                notes = "".join(traceback.format_exception_only(self.failure))
+                self.assertIn(line, notes.splitlines())
+                self.assertIn("Clients before it in the CSV are saved.", notes)
+
+    def test_the_reason_of_a_failed_write_is_redacted(self):
+        reason = {"meta": {"rc": "error", "msg": "bad token example-secret-value"}}
+        controller = controller_answering(answer(reason, 400), secrets=("example-secret-value",))
+        action = update_clients.ClientAction("create", MAC_1, None, {"mac": MAC_1, "name": "one"})
+        with self.assertRaises(requests.HTTPError) as caught:
+            update_clients.apply_client_plan(controller, [action])
+        notes = "".join(traceback.format_exception_only(caught.exception))
+        self.assertIn("bad token [REDACTED]", notes)
+        self.assertNotIn("example-secret-value", notes)
 
     def test_forget_devices_reports_a_refusal_and_goes_on(self):
         controller = controller_answering(answer(REFUSED), ok())

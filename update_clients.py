@@ -3,13 +3,17 @@ import csv
 import re
 from dataclasses import dataclass
 
+import requests
+
 from unifi import (
+    UniFiError,
     client_body,
     client_changes,
     client_matches_body,
     client_update_body,
     connect,
     normalize_mac,
+    refusal_reason,
     validate_ip,
 )
 
@@ -189,6 +193,22 @@ def plan_client_updates(desired_specs, existing_clients):
     return actions
 
 
+def send_write(controller, send, path, action):
+    """Send one write. If it fails, add to the error which client it was and why."""
+    try:
+        response = send(controller.network_api(path), json=action.body)
+        response.raise_for_status()
+    except (requests.RequestException, UniFiError) as exc:
+        response = getattr(exc, "response", None)
+        reason = None if response is None else refusal_reason(response)
+        exc.add_note(
+            f"Failed to {action.kind} {action.mac} ({action.body.get('name')!r})"
+            + (f": {controller.redact(reason)}" if reason else "")
+        )
+        exc.add_note("Clients before it in the CSV are saved. Clients after it were not changed.")
+        raise
+
+
 def apply_client_plan(controller, actions, *, dry_run=False):
     """Apply a planned reconciliation fail-fast, or preview without writes when dry_run=True."""
     created = []
@@ -220,20 +240,12 @@ def apply_client_plan(controller, actions, *, dry_run=False):
         if action.kind == "update":
             if not action.client_id:
                 raise ValueError(f"Update action for {action.mac} is missing client_id")
-            response = controller.put(
-                controller.network_api(f"rest/user/{action.client_id}"),
-                json=action.body,
-            )
-            response.raise_for_status()
+            send_write(controller, controller.put, f"rest/user/{action.client_id}", action)
             updated.append(action.mac)
         elif action.kind == "create":
             if action.mac in created_macs:
                 raise ValueError(f"Refusing duplicate create for {action.mac}")
-            response = controller.post(
-                controller.network_api("rest/user"),
-                json=action.body,
-            )
-            response.raise_for_status()
+            send_write(controller, controller.post, "rest/user", action)
             created_macs.add(action.mac)
             created.append(action.mac)
         else:
