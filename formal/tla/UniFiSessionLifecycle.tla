@@ -1,21 +1,21 @@
 ---- MODULE UniFiSessionLifecycle ----
 \* @covers: unifi.py
 \* Faithful model of Controller session, auth/CSRF custody, and method-aware
-\* retry lifecycle in unifi.py:195-359. The client body helpers in
-\* unifi.py:362-419 are covered by ClientReconciliation.tla.
+\* retry lifecycle in unifi.py:210-384. The client body helpers in
+\* unifi.py:387-444 are covered by ClientReconciliation.tla.
 EXTENDS Naturals
 
 CONSTANTS MaxRetries, MaxCalls
 
 VARIABLES
-    session_open,    \* underlying requests.Session open (unifi.py:213,254,346)
-    closed,          \* Controller._closed (unifi.py:218,251)
-    auth_state,      \* {"authenticated", "unauthorized", "closed"} (unifi.py:219,252,297)
-    has_cookie,      \* TOKEN cookie present in session.cookies (unifi.py:246,349)
-    has_csrf,        \* X-Csrf-Token header present (unifi.py:245,350)
-    in_flight,       \* {"none", "get", "put", "post"} active request() method (unifi.py:273)
-    attempt,         \* 0..MaxRetries retry index in request() loop (unifi.py:282)
-    post_attempts,   \* 0..2 HTTP dispatches executed for current POST call (unifi.py:279)
+    session_open,    \* underlying requests.Session open (unifi.py:228,269,371)
+    closed,          \* Controller._closed (unifi.py:233,266)
+    auth_state,      \* {"authenticated", "unauthorized", "closed"} (unifi.py:234,267,314)
+    has_cookie,      \* TOKEN cookie present in session.cookies (unifi.py:261,374)
+    has_csrf,        \* X-Csrf-Token header present (unifi.py:260,375)
+    in_flight,       \* {"none", "get", "put", "post"} active request() method (unifi.py:288)
+    attempt,         \* 0..MaxRetries retry index in request() loop (unifi.py:297)
+    post_attempts,   \* 0..2 HTTP dispatches executed for current POST call (unifi.py:294)
     calls_completed, \* 0..MaxCalls logical calls attempted (bounded scope)
     refused_calls    \* 0..1 failed-closed calls observed after auth invalidation or close
 
@@ -36,7 +36,7 @@ TypeOK ==
     /\ calls_completed \in 0..MaxCalls
     /\ refused_calls \in 0..1
 
-\* unifi.py:333-359: connect() validates env/URL/site/cookie/CSRF before creating Controller
+\* unifi.py:358-384: connect() validates env/URL/site/cookie/CSRF before creating Controller
 Init ==
     /\ session_open = TRUE
     /\ closed = FALSE
@@ -49,7 +49,7 @@ Init ==
     /\ calls_completed = 0
     /\ refused_calls = 0
 
-\* unifi.py:265-282,323-324: GET is idempotent (max_attempts = max_retries + 1)
+\* unifi.py:280-297,348-349: GET is idempotent (max_attempts = max_retries + 1)
 StartGet ==
     /\ ~closed
     /\ auth_state = "authenticated"
@@ -60,7 +60,7 @@ StartGet ==
     /\ post_attempts' = 0
     /\ UNCHANGED <<session_open, closed, auth_state, has_cookie, has_csrf, calls_completed, refused_calls>>
 
-\* unifi.py:265-282,326-327: PUT is idempotent (max_attempts = max_retries + 1)
+\* unifi.py:280-297,351-352: PUT is idempotent (max_attempts = max_retries + 1)
 StartPut ==
     /\ ~closed
     /\ auth_state = "authenticated"
@@ -71,7 +71,7 @@ StartPut ==
     /\ post_attempts' = 0
     /\ UNCHANGED <<session_open, closed, auth_state, has_cookie, has_csrf, calls_completed, refused_calls>>
 
-\* unifi.py:265-282,329-330: POST is non-idempotent by default (max_attempts = 1)
+\* unifi.py:280-297,354-355: POST is non-idempotent by default (max_attempts = 1)
 StartPost ==
     /\ ~closed
     /\ auth_state = "authenticated"
@@ -82,8 +82,8 @@ StartPost ==
     /\ post_attempts' = 0
     /\ UNCHANGED <<session_open, closed, auth_state, has_cookie, has_csrf, calls_completed, refused_calls>>
 
-\* unifi.py:284-319: HTTP 2xx or non-retryable 4xx/5xx (excluding 401/403) returns response.
-\* A 2xx answer with meta.rc = "error" raises instead. It ends the call the same way: no retry, credentials kept
+\* unifi.py:299-344: HTTP 2xx or non-retryable 4xx/5xx (excluding 401/403) returns response.
+\* A redirect, or a 2xx answer with meta.rc = "error", raises instead. It ends the call the same way: no retry, credentials kept
 DispatchSuccessOrNonRetryable ==
     /\ in_flight \in {"get", "put", "post"}
     /\ post_attempts' = IF in_flight = "post" THEN post_attempts + 1 ELSE 0
@@ -92,7 +92,7 @@ DispatchSuccessOrNonRetryable ==
     /\ calls_completed' = calls_completed + 1
     /\ UNCHANGED <<session_open, closed, auth_state, has_cookie, has_csrf, refused_calls>>
 
-\* unifi.py:296-302: HTTP 401/403 never retries; invalidates auth_state and clears credentials
+\* unifi.py:313-319: HTTP 401/403 never retries; invalidates auth_state and clears credentials
 DispatchAuthRejected ==
     /\ in_flight \in {"get", "put", "post"}
     /\ auth_state' = "unauthorized"
@@ -104,14 +104,14 @@ DispatchAuthRejected ==
     /\ calls_completed' = calls_completed + 1
     /\ UNCHANGED <<session_open, closed, refused_calls>>
 
-\* unifi.py:290-294,304-309: transient transport error or HTTP 429/502/503/504 retries ONLY idempotent methods
+\* unifi.py:307-311,321-326: transient transport error or HTTP 429/502/503/504 retries ONLY idempotent methods
 DispatchTransientRetry ==
     /\ in_flight \in {"get", "put"}
     /\ attempt < MaxRetries
     /\ attempt' = attempt + 1
     /\ UNCHANGED <<session_open, closed, auth_state, has_cookie, has_csrf, in_flight, post_attempts, calls_completed, refused_calls>>
 
-\* unifi.py:279,290-319: retries exhausted on GET/PUT or first transient failure on POST fails without retry
+\* unifi.py:294,307-344: retries exhausted on GET/PUT or first transient failure on POST fails without retry
 DispatchTransientTerminal ==
     /\ \/ (in_flight \in {"get", "put"} /\ attempt = MaxRetries)
        \/ (in_flight = "post" /\ attempt = 0)
@@ -121,7 +121,7 @@ DispatchTransientTerminal ==
     /\ calls_completed' = calls_completed + 1
     /\ UNCHANGED <<session_open, closed, auth_state, has_cookie, has_csrf, refused_calls>>
 
-\* unifi.py:266-271: request() fails closed when closed or unauthorized (no HTTP call dispatched)
+\* unifi.py:281-286: request() fails closed when closed or unauthorized (no HTTP call dispatched)
 RefuseUnauthorizedOrClosed ==
     /\ in_flight = "none"
     /\ (closed \/ auth_state = "unauthorized")
@@ -129,7 +129,7 @@ RefuseUnauthorizedOrClosed ==
     /\ refused_calls' = 1
     /\ UNCHANGED <<session_open, closed, auth_state, has_cookie, has_csrf, in_flight, attempt, post_attempts, calls_completed>>
 
-\* unifi.py:240-254: close() / __exit__() clears credentials and closes underlying session
+\* unifi.py:255-269: close() / __exit__() clears credentials and closes underlying session
 CloseController ==
     /\ ~closed
     /\ in_flight = "none"

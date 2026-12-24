@@ -3,7 +3,7 @@ import sys
 
 import requests
 
-from unifi import UniFiError, UniFiRefusedError, client_body, connect
+from unifi import UniFiError, UniFiRedirectError, UniFiRefusedError, client_body, connect
 
 
 def generate_random_mac():
@@ -25,6 +25,9 @@ def main():
         try:
             response = controller.get(controller.url)
             response.raise_for_status()
+            print("UDM SE is reachable.")
+        except UniFiRedirectError:
+            # The start page may redirect. The API calls below must not.
             print("UDM SE is reachable.")
         except (requests.exceptions.RequestException, UniFiError) as exc:
             print("Error: Failed to connect to UDM SE.")

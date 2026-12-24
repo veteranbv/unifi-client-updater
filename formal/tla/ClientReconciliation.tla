@@ -3,7 +3,7 @@
 \* @covers: unifi.py
 \* Faithful model of pre-flight CSV validation, rest/user diff planning,
 \* dry-run preview, fail-fast apply, and second-run convergence/idempotency
-\* in update_clients.py:44-282 and unifi.py:362-419.
+\* in update_clients.py:44-282 and unifi.py:387-444.
 EXTENDS Naturals
 
 CONSTANTS Macs, MaxRuns
@@ -84,13 +84,13 @@ FetchExistingOk ==
     /\ phase' = "fetched"
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, remaining, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:268-269: GET rest/user fails or is refused before any write
+\* update_clients.py:268-269: GET rest/user fails, is refused or is redirected before any write
 FetchExistingFail ==
     /\ phase = "validated"
     /\ phase' = "failed"
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, remaining, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:102-168, unifi.py:406-419: pure diff plan when every existing client has _id
+\* update_clients.py:102-168, unifi.py:431-444: pure diff plan when every existing client has _id
 BuildPlanOk ==
     /\ phase = "fetched"
     /\ \A m \in Macs : controller[m] /= "absent" => m \notin missing_id
@@ -161,7 +161,7 @@ ApplyCreateOk(m) ==
     /\ writes_in_run' = writes_in_run + 1
     /\ UNCHANGED <<phase, run, dry_run, csv_valid, desired, missing_id, plan, converged_before_run>>
 
-\* update_clients.py:206,215: HTTP failure, auth failure or refusal during PUT/POST aborts loop fail-fast
+\* update_clients.py:206,215: HTTP failure, auth failure, refusal or redirect during PUT/POST aborts loop fail-fast
 ApplyWriteFailFast(m) ==
     /\ phase = "applying"
     /\ m \in remaining
