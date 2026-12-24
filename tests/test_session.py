@@ -3,6 +3,8 @@ import os
 import unittest
 from pathlib import Path
 
+import requests
+
 from unifi import connect
 
 ENV_KEYS = ("UDM_URL", "UDM_SITE", "CSRF_TOKEN", "SESSION_COOKIE")
@@ -50,6 +52,33 @@ class ConnectTests(unittest.TestCase):
             controller.network_v2("clients/active"),
             "https://192.168.1.1:8443/proxy/network/v2/api/site/default/clients/active",
         )
+
+    def test_cookie_is_sent_for_every_kind_of_host(self):
+        for url in (
+            "https://192.0.2.10",
+            "https://unifi.example:8443",
+            "https://unifi",
+            "https://UniFi:8443",
+            "https://localhost",
+            "https://[2001:db8::1]",
+            "https://[2001:db8::1]:8443",
+            "https://[::ffff:192.0.2.10]",
+        ):
+            with self.subTest(url=url):
+                os.environ["UDM_URL"] = url
+                with connect() as controller:
+                    request = requests.Request("GET", controller.network_api("rest/user"))
+                    prepared = controller.session.prepare_request(request)
+                self.assertEqual(prepared.headers.get("Cookie"), "TOKEN=abc=def=")
+
+    def test_cookie_is_not_sent_to_another_host(self):
+        for url in ("https://unifi", "https://[2001:db8::1]", "https://192.0.2.10"):
+            with self.subTest(url=url):
+                os.environ["UDM_URL"] = url
+                with connect() as controller:
+                    request = requests.Request("GET", "https://other/x")
+                    prepared = controller.session.prepare_request(request)
+                self.assertIsNone(prepared.headers.get("Cookie"))
 
     def test_cookie_without_token_prefix_is_kept_whole(self):
         os.environ["SESSION_COOKIE"] = "abc=def="

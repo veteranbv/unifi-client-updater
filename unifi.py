@@ -355,6 +355,16 @@ class Controller:
         return self.request("POST", url, **kwargs)
 
 
+def cookie_domain(host):
+    """Return the domain Python's cookie jar matches requests to host against.
+
+    The jar keeps the brackets of an IPv6 address and adds .local to a name
+    without a dot. A cookie stored under the plain host is then never sent.
+    """
+    name = f"[{host}]" if ":" in host else host
+    return name if "." in name else f"{name}.local"
+
+
 def connect():
     load_dotenv()
     names = ("UDM_URL", "UDM_SITE", "CSRF_TOKEN", "SESSION_COOKIE")
@@ -371,7 +381,7 @@ def connect():
     session = requests.Session()
     try:
         session.verify = False
-        session.cookies.set("TOKEN", token, domain=host, path="/")
+        session.cookies.set("TOKEN", token, domain=cookie_domain(host), path="/")
         session.headers["X-Csrf-Token"] = csrf_token
     except BaseException:
         session.close()
