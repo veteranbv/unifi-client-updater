@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Vendored from veteranbv/agent-proof-kit@67173e7
+# (tools/tla/check_spec_drift.py).
 """Check TLA+ specifications for broken source anchors and git commit drift.
 
 Reads optional header annotations inside each .tla file:
@@ -41,16 +43,23 @@ _CODE_EXT = (
 )
 
 # Inline repo-relative slash path:line or path:start-end (any file extension).
+# The end of the token keeps image tags such as library/node:20-alpine out.
 INLINE_SLASH_ANCHOR_RE = re.compile(
     rf"(?<![\w./\]-])({_SLASH_PATH}):(\d+)(?:-(\d+))?(?![\w-])"
 )
-# Bare filename:line without slashes (restricted to recognized code extensions).
-INLINE_BARE_ANCHOR_RE = re.compile(
-    rf"(?<![\w./\]-])({_PATH_SEG}\.{_CODE_EXT}):(\d+)(?:-(\d+))?(?![\w-])"
+# filename:line or path:line with a recognized code extension. It counts whatever
+# follows the number, so that src/app.py:12-ish is still checked.
+INLINE_CODE_ANCHOR_RE = re.compile(
+    rf"(?<![\w./\]-])({_PATH_SEG}(?:/{_PATH_SEG})*\.{_CODE_EXT}):(\d+)(?:-(\d+))?"
 )
 # Bare repo-relative slash paths in comments without :line (any extension;
 # validated against git ls-files or sync commit history).
 COMMENT_PATH_RE = re.compile(rf"(?<![\w./\]-])({_SLASH_PATH})(?!:\d|[\w/\[.\-])")
+
+# Outside a comment: a string, a line comment or the start of a block comment.
+SPEC_TOKEN_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"|\\\*[^\n]*|\(\*')
+# Inside a block comment, which can be nested.
+BLOCK_COMMENT_EDGE_RE = re.compile(r"\(\*|\*\)")
 
 GIT_TIMEOUT_SECONDS = 15
 
@@ -178,6 +187,53 @@ def _anchor_ref_label(raw_ref: str, start_line: int, end_line: Optional[int]) ->
     return f"{raw_ref}:{start_line}"
 
 
+def _is_image_reference(repo: Path, rel: str, tracked: Set[str]) -> bool:
+    """True for a name like library/node in library/node:20.
+
+    The last part has no extension, and the first folder is unknown to the repo:
+    not on disk, not in the index and not in any commit up to HEAD. A deleted
+    folder stays in the history, so its anchors still count.
+    """
+    norm = _is_safe_rel(rel)
+    if norm is None or "/" not in norm or "." in norm.rsplit("/", 1)[1]:
+        return False
+    top = norm.split("/", 1)[0]
+    if (repo / top).exists() or any(f.startswith(top + "/") for f in tracked):
+        return False
+    rc, out, _ = _run_git(
+        repo, ["log", "-1", "--full-history", "--format=%H", "HEAD", "--", top]
+    )
+    return rc == 0 and not out.strip()
+
+
+def _spec_strings(text: str) -> List[str]:
+    """Return the string literals of a TLA+ module, without those in comments."""
+    found: List[str] = []
+    depth = pos = 0
+    while True:
+        pattern = BLOCK_COMMENT_EDGE_RE if depth else SPEC_TOKEN_RE
+        match = pattern.search(text, pos)
+        if match is None:
+            return found
+        pos = match.end()
+        token = match.group()
+        if token == "(*":
+            depth += 1
+        elif token == "*)":
+            depth -= 1
+        elif token.startswith('"'):
+            found.append(token)
+
+
+def _strings_changed(repo: Path, base: str, rel: str) -> bool:
+    """True if a string in the spec differs between base and HEAD."""
+    found = []
+    for commit in (base, "HEAD"):
+        rc, text, _ = _run_git(repo, ["show", f"{commit}:{rel}"])
+        found.append(_spec_strings(text) if rc == 0 else [])
+    return found[0] != found[1]
+
+
 def _validate_line_range(
     start_line: int, end_line: Optional[int], total_lines: int
 ) -> Optional[str]:
@@ -218,23 +274,20 @@ def parse_spec_references(
         if comment is None:
             continue
         sanitized = URL_RE.sub(" ", comment)
-        line_anchors: List[Tuple[int, str, int, Optional[int]]] = []
-        for pattern in (INLINE_SLASH_ANCHOR_RE, INLINE_BARE_ANCHOR_RE):
+        line_anchors: Dict[int, Tuple[str, int, Optional[int]]] = {}
+        for pattern in (INLINE_SLASH_ANCHOR_RE, INLINE_CODE_ANCHOR_RE):
             for m_anc in pattern.finditer(sanitized):
                 end_str = m_anc.group(3)
-                line_anchors.append(
-                    (
-                        m_anc.start(),
-                        m_anc.group(1),
-                        int(m_anc.group(2)),
-                        int(end_str) if end_str is not None else None,
-                    )
+                line_anchors[m_anc.start()] = (
+                    m_anc.group(1),
+                    int(m_anc.group(2)),
+                    int(end_str) if end_str is not None else None,
                 )
-        line_anchors.sort(key=lambda item: item[0])
-        for _, raw_ref, start_no, end_no in line_anchors:
+        for _, (raw_ref, start_no, end_no) in sorted(line_anchors.items()):
             anchors.append((lineno, raw_ref, start_no, end_no))
         for m_path in COMMENT_PATH_RE.finditer(sanitized):
-            bare_paths.append(m_path.group(1))
+            # A path can end a sentence: "Models src/app.py."
+            bare_paths.append(m_path.group(1).rstrip("."))
     return sync_annotation, covers, anchors, bare_paths
 
 
@@ -395,6 +448,11 @@ def check_spec(
                 "diff_changed_files": [],
             }
 
+    anchors = [
+        a
+        for a in anchors
+        if not _is_image_reference(repo_resolved, a[1], tracked_files)
+    ]
     covered: Set[str] = set()
     broken: List[Dict[str, Any]] = []
     ambiguous: List[Dict[str, Any]] = []
@@ -433,10 +491,11 @@ def check_spec(
         if norm in tracked_files and _safe_repo_file(repo_resolved, norm) is not None:
             covered.add(norm)
         elif sync_commit:
-            rc_old, _, _ = _run_git(
-                repo_resolved, ["cat-file", "-e", f"{sync_commit}:{norm}"]
+            rc_old, old_type, _ = _run_git(
+                repo_resolved, ["cat-file", "-t", f"{sync_commit}:{norm}"]
             )
-            if rc_old == 0:
+            # Only a file counts: a comment may name a directory.
+            if rc_old == 0 and old_type.strip() == "blob":
                 covered.add(norm)
                 broken.append(
                     {
@@ -530,7 +589,8 @@ def check_spec(
     pr_spec_updated: Optional[bool] = None
     if pr_merge_base is not None:
         assert spec_rel is not None
-        # Ignore whitespace-only and blank-line-only spec diffs in PR mode.
+        # Ignore whitespace-only and blank-line-only spec diffs in PR mode, except
+        # inside a string, where a space is part of the value.
         rc_spec_diff, _, err_spec_diff = _run_git(
             repo_resolved,
             [
@@ -554,7 +614,9 @@ def check_spec(
                     f"{err_spec_diff.strip() or f'exit {rc_spec_diff}'}"
                 ),
             }
-        pr_spec_updated = rc_spec_diff == 1
+        pr_spec_updated = rc_spec_diff == 1 or _strings_changed(
+            repo_resolved, pr_merge_base, spec_rel
+        )
 
         if covered:
             sorted_covered = sorted(covered)
