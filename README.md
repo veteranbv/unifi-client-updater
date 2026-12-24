@@ -68,9 +68,17 @@ UniFi Client Manager is a Python project that provides a set of scripts to autom
     - `local_dns` (optional): The local DNS record to assign to the client device.
     - `note` (optional): The note to assign to the client device.
 
+    If you leave out an optional column, that setting stays as it is on existing clients. A blank cell clears the setting.
+
     Place the CSV file in the `data` directory.
 
-2. Run the `update_clients.py` script:
+2. Preview the changes. This lists each client and the fields that would change, and writes nothing:
+
+    ```bash
+    python update_clients.py --dry-run
+    ```
+
+3. Run the `update_clients.py` script:
 
     ```bash
     python update_clients.py

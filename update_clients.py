@@ -2,16 +2,26 @@ import argparse
 import csv
 from dataclasses import dataclass
 
-from unifi import client_body, client_matches_body, connect, normalize_mac, validate_ip
+from unifi import (
+    client_body,
+    client_changes,
+    client_matches_body,
+    client_update_body,
+    connect,
+    normalize_mac,
+    validate_ip,
+)
 
 
 @dataclass(frozen=True)
 class ClientSpec:
     mac: str
     name: str
-    fixed_ip: str
-    local_dns: str
-    note: str
+    # None means the CSV has no value for this column: keep what the client has.
+    # A blank string clears the setting.
+    fixed_ip: str | None
+    local_dns: str | None
+    note: str | None
 
 
 @dataclass(frozen=True)
@@ -20,6 +30,7 @@ class ClientAction:
     mac: str
     client_id: str | None
     body: dict
+    changes: tuple = ()  # (field, current, desired) for each field an update changes
 
 
 @dataclass(frozen=True)
@@ -49,7 +60,8 @@ def parse_client_rows(rows, fieldnames=None):
         raw_name = row.get("name")
         try:
             mac = normalize_mac(raw_mac)
-            fixed_ip = validate_ip(row.get("fixed_ip"))
+            raw_ip = row.get("fixed_ip")
+            fixed_ip = None if raw_ip is None else validate_ip(raw_ip)
             if not isinstance(raw_name, str) or not raw_name.strip():
                 raise ValueError("Client name must be a non-empty string")
             name = raw_name.strip()
@@ -59,8 +71,8 @@ def parse_client_rows(rows, fieldnames=None):
             raw_note = row.get("note")
             if raw_note is not None and not isinstance(raw_note, str):
                 raise ValueError("note must be a string or None")
-            local_dns = raw_dns.strip() if raw_dns else ""
-            note = raw_note.strip() if raw_note else ""
+            local_dns = None if raw_dns is None else raw_dns.strip()
+            note = None if raw_note is None else raw_note.strip()
         except ValueError as exc:
             raise ValueError(f"Row {index}: {exc}") from exc
 
@@ -117,7 +129,7 @@ def plan_client_updates(desired_specs, existing_clients):
             client_id = existing.get("_id")
             if not isinstance(client_id, str) or not client_id.strip():
                 raise ValueError(f"Existing client {mac} is missing _id")
-            body = client_body(spec.name, spec.fixed_ip, spec.local_dns, spec.note)
+            body = client_update_body(spec.name, spec.fixed_ip, spec.local_dns, spec.note)
             if client_matches_body(existing, body):
                 actions.append(
                     ClientAction(
@@ -134,6 +146,7 @@ def plan_client_updates(desired_specs, existing_clients):
                         mac=mac,
                         client_id=client_id.strip(),
                         body=body,
+                        changes=client_changes(existing, body),
                     )
                 )
         else:
@@ -213,6 +226,25 @@ def apply_client_plan(controller, actions, *, dry_run=False):
     )
 
 
+def describe_plan(actions):
+    """Return one line for each client a plan would create or update."""
+    lines = []
+    for action in actions:
+        if action.kind == "create":
+            details = ", ".join(
+                f"{field}={value!r}" for field, value in action.body.items() if field != "mac"
+            )
+        elif action.kind == "update":
+            details = ", ".join(
+                f"{field} {current!r} -> {desired!r}"
+                for field, current, desired in action.changes
+            )
+        else:
+            continue
+        lines.append(f"{action.kind} {action.mac}: {details}")
+    return lines
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="Reconcile UniFi clients from a CSV file.")
     parser.add_argument(
@@ -239,6 +271,9 @@ def main(argv=None):
         actions = plan_client_updates(desired_specs, existing_clients)
         summary = apply_client_plan(controller, actions, dry_run=args.dry_run)
 
+    if summary.dry_run:
+        for line in describe_plan(actions):
+            print(line)
     prefix = "Dry run" if summary.dry_run else "Applied"
     print(
         f"{prefix}: created={len(summary.created)} "
