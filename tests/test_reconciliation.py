@@ -72,8 +72,32 @@ class SessionLifecycleTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             with controller:
                 pass
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "session is closed"):
             controller.get(controller.network_api("rest/user"))
+
+    def test_close_closes_the_http_session(self):
+        controller = _make_controller()
+        with patch.object(controller.session, "close") as close:
+            controller.close()
+        close.assert_called_once_with()
+
+    def test_connect_closes_the_http_session_when_setup_fails(self):
+        env = {
+            "UDM_URL": "https://192.0.2.10:8443",
+            "UDM_SITE": "default",
+            "CSRF_TOKEN": "csrf-val",
+            "SESSION_COOKIE": "TOKEN=abc",
+        }
+        session = MagicMock()
+        session.cookies.set.side_effect = RuntimeError("cookie jar failed")
+        with (
+            patch.dict(os.environ, env),
+            patch("unifi.load_dotenv"),
+            patch("unifi.requests.Session", return_value=session),
+            self.assertRaisesRegex(RuntimeError, "cookie jar failed"),
+        ):
+            connect()
+        session.close.assert_called_once_with()
 
     def test_auth_failure_invalidates_session_without_retry(self):
         for status_code in (401, 403):
@@ -347,6 +371,100 @@ class ReconciliationTests(unittest.TestCase):
             ("02:00:00:00:00:20", "create"),
         ])
         controller.close()
+
+    def test_each_differing_field_plans_an_update(self):
+        desired = update_clients.parse_client_rows(
+            [
+                {
+                    "mac_address": "02:00:00:00:00:01",
+                    "name": "alpha",
+                    "fixed_ip": "192.0.2.11",
+                    "local_dns": "alpha.example",
+                    "note": "rack-a",
+                }
+            ]
+        )
+        same = {
+            "_id": "id-1",
+            "mac": "02:00:00:00:00:01",
+            "name": "alpha",
+            "use_fixedip": True,
+            "fixed_ip": "192.0.2.11",
+            "local_dns_record_enabled": True,
+            "local_dns_record": "alpha.example",
+            "noted": True,
+            "note": "rack-a",
+        }
+        self.assertEqual(update_clients.plan_client_updates(desired, [same])[0].kind, "noop")
+        differences = {
+            "name": "beta",
+            "use_fixedip": False,
+            "fixed_ip": "192.0.2.12",
+            "local_dns_record_enabled": False,
+            "local_dns_record": "beta.example",
+            "noted": False,
+            "note": "rack-b",
+        }
+        for field, value in differences.items():
+            with self.subTest(field=field):
+                plan = update_clients.plan_client_updates(desired, [{**same, field: value}])
+                self.assertEqual(plan[0].kind, "update")
+
+    def test_two_controller_records_for_one_mac_are_refused(self):
+        records = [
+            {"_id": "id-1", "mac": "02:00:00:00:00:01"},
+            {"_id": "id-2", "mac": "02-00-00-00-00-01"},
+        ]
+        with self.assertRaisesRegex(ValueError, "Duplicate existing client records"):
+            update_clients.plan_client_updates([], records)
+
+    def test_failed_update_stops_before_the_next_write(self):
+        controller = _make_controller()
+        controller.session.request = MagicMock(
+            side_effect=[_fake_response(400), _fake_response(200)]
+        )
+        plan = [
+            update_clients.ClientAction("update", "02:00:00:00:00:01", "id-1", {}),
+            update_clients.ClientAction("update", "02:00:00:00:00:02", "id-2", {}),
+        ]
+        with self.assertRaises(requests.HTTPError):
+            update_clients.apply_client_plan(controller, plan)
+        self.assertEqual(controller.session.request.call_count, 1)
+        controller.close()
+
+
+class UpdateClientsMainTests(unittest.TestCase):
+    def _run_main(self, *flags, list_status=200):
+        """Run main() for one new client. Return the HTTP methods sent and any HTTP error."""
+        controller = _make_controller()
+        request = controller.session.request = MagicMock(
+            side_effect=[_fake_response(list_status, {"data": []}), _fake_response(200)]
+        )
+        error = None
+        with tempfile.TemporaryDirectory() as tmpdir:
+            csv_path = Path(tmpdir) / "clients.csv"
+            csv_path.write_text("mac_address,name\n02:00:00:00:00:01,alpha\n", encoding="utf-8")
+            with (
+                patch.object(update_clients, "connect", return_value=controller),
+                redirect_stdout(io.StringIO()),
+            ):
+                try:
+                    update_clients.main(["--csv", str(csv_path), *flags])
+                except requests.HTTPError as exc:
+                    error = exc
+        self.assertTrue(controller.closed)
+        return [call.args[0] for call in request.call_args_list], error
+
+    def test_dry_run_flag_sends_no_write(self):
+        self.assertEqual(self._run_main("--dry-run"), (["GET"], None))
+
+    def test_run_without_the_flag_writes(self):
+        self.assertEqual(self._run_main(), (["GET", "POST"], None))
+
+    def test_failed_client_list_read_stops_before_any_write(self):
+        methods, error = self._run_main(list_status=500)
+        self.assertEqual(methods, ["GET"])
+        self.assertIsInstance(error, requests.HTTPError)
 
 
 class ScriptHelpersTests(unittest.TestCase):
