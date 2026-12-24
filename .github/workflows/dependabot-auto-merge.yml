@@ -2,8 +2,8 @@ name: Dependabot Auto-Merge
 
 # Automatically enables GitHub auto-merge (squash) on Dependabot minor/patch
 # PRs for application/tooling ecosystems. Required CI checks and branch
-# protection still gate every merge; major bumps, docker-compose stacks, and
-# OpenTofu provider bumps remain manual.
+# protection still gate every merge; major bumps, new 0.x versions (0.14 to
+# 0.15), docker-compose stacks, and OpenTofu provider bumps remain manual.
 #
 # Trust: `pull_request_target` never checks out or executes PR code. It reads
 # Dependabot metadata from GitHub's API and calls `gh pr merge --auto`.
@@ -39,4 +39,19 @@ jobs:
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr merge --auto --squash --delete-branch "$PR_URL"
+          UPDATES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        run: |
+          # fetch-metadata calls 0.14 to 0.15 a minor update, but it may break
+          # things like a major. Every version must be readable: one that is not
+          # shortens the list, so it cannot pass.
+          if ! jq -e '
+            length > 0 and all(.[];
+              [(.prevVersion, .newVersion)
+                | capture("^v?(?<major>[0-9]+)([.](?<minor>[0-9]+))?([.][0-9]+)*$")]
+              | length == 2 and .[0].major == .[1].major
+                and ((.[0].major | tonumber) > 0 or .[0].minor == .[1].minor))
+          ' <<<"$UPDATES" >/dev/null; then
+            echo "::notice::Auto-merge stays off: a new 0.x version, or a version that could not be read."
+            exit 0
+          fi
+          gh pr merge --auto --squash --delete-branch "$PR_URL"
