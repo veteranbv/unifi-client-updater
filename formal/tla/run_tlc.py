@@ -26,6 +26,8 @@ from pathlib import Path
 SUCCESS_BANNER = "Model checking completed. No error has been found."
 COVERAGE_HEADER_PREFIX = "The coverage statistics at "
 COVERAGE_END_MARKER = "End of statistics."
+# TLC prints this footer instead, wrapped over two lines, once a run passes 300 seconds.
+COVERAGE_LONG_RUN_END_PREFIX = "End of statistics ("
 DEFAULT_TIMEOUT_SECONDS = 120
 DEFAULT_WORKERS = "auto"
 
@@ -190,13 +192,16 @@ def parse_tlc_coverage(
     """Extract action-level coverage rows from the final TLC coverage block.
 
     Returns ``(complete, actions, dead_actions)`` where ``complete`` is True
-    only when both ``The coverage statistics at ...`` and ``End of statistics.``
-    appear, and ``dead_actions`` lists action names with zero total executions.
+    only when both ``The coverage statistics at ...`` and an ``End of statistics``
+    footer appear, and ``dead_actions`` lists action names with zero total executions.
     """
     lines = output.splitlines()
     start_idx: int | None = None
     for idx, line in enumerate(lines):
-        if line.startswith(COVERAGE_HEADER_PREFIX):
+        if SUCCESS_BANNER in line:
+            # The final block comes below this line. The ones above are periodic snapshots.
+            start_idx = None
+        elif line.startswith(COVERAGE_HEADER_PREFIX):
             start_idx = idx + 1
     if start_idx is None:
         return False, (), ()
@@ -204,7 +209,8 @@ def parse_tlc_coverage(
     actions: list[ActionCoverage] = []
     end_found = False
     for line in lines[start_idx:]:
-        if line.strip() == COVERAGE_END_MARKER:
+        footer = line.strip()
+        if footer == COVERAGE_END_MARKER or footer.startswith(COVERAGE_LONG_RUN_END_PREFIX):
             end_found = True
             break
         match = _COVERAGE_ACTION_RE.match(line)
