@@ -30,6 +30,8 @@ from unifi import (
 def _fake_response(status_code=200, json_data=None, text=""):
     response = MagicMock(spec=requests.Response)
     response.status_code = status_code
+    response.headers = {}
+    response.cookies = requests.cookies.RequestsCookieJar()
     response.text = text
     response.json.return_value = json_data if json_data is not None else {}
     if status_code >= 400:

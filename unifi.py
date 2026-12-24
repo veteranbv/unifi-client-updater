@@ -268,6 +268,20 @@ class Controller:
         self._clear_credentials()
         self.session.close()
 
+    def _follow_renewal(self, response):
+        """Use the CSRF token of a session that the controller renewed with this response.
+
+        The cookie jar takes the new TOKEN cookie by itself, and the old CSRF token does not match it.
+        """
+        csrf_token = response.headers.get("X-Updated-Csrf-Token") or response.headers.get(
+            "X-Csrf-Token"
+        )
+        renewed = {cookie.value for cookie in response.cookies if cookie.name == "TOKEN"}
+        if csrf_token:
+            self.session.headers["X-Csrf-Token"] = csrf_token
+            renewed.add(csrf_token)
+        self._secrets = tuple({*self._secrets, *renewed})
+
     def redact(self, text):
         return redact_secrets(text, secrets=self._secrets)
 
@@ -318,6 +332,7 @@ class Controller:
                     f"for {self.redact(url)}"
                 )
 
+            self._follow_renewal(response)
             if (
                 response.status_code in RETRYABLE_STATUS_CODES
                 and attempt + 1 < max_attempts
