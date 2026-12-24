@@ -2,10 +2,11 @@ import importlib
 import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import requests
 
-from unifi import connect
+from unifi import DEFAULT_TIMEOUT, connect
 
 ENV_KEYS = ("UDM_URL", "UDM_SITE", "CSRF_TOKEN", "SESSION_COOKIE")
 SCRIPTS = (
@@ -84,6 +85,23 @@ class ConnectTests(unittest.TestCase):
         os.environ["SESSION_COOKIE"] = "abc=def="
         cookies = list(connect().session.cookies)
         self.assertEqual(cookies[0].value, "abc=def=")
+
+    def test_cookie_and_csrf_token_are_redacted(self):
+        with connect() as controller:
+            for secret in ("abc=def=", "csrf-token"):
+                with self.subTest(secret=secret):
+                    self.assertEqual(controller.redact(f"got {secret}!"), "got [REDACTED]!")
+
+    def test_every_request_has_a_time_limit(self):
+        answer = requests.Response()
+        answer.status_code = 200
+        with connect() as controller:
+            controller.session.request = mock.Mock(return_value=answer)
+            for send in (controller.get, controller.put, controller.post):
+                send("https://192.168.1.1/x")
+            controller.get("https://192.168.1.1/x", timeout=5)
+            limits = [call.kwargs["timeout"] for call in controller.session.request.mock_calls]
+        self.assertEqual(limits, [DEFAULT_TIMEOUT, DEFAULT_TIMEOUT, DEFAULT_TIMEOUT, 5])
 
     def test_missing_session_cookie_raises(self):
         os.environ["SESSION_COOKIE"] = ""
