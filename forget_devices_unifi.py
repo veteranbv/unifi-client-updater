@@ -26,7 +26,8 @@ def parse_forget_macs(rows, fieldnames=None):
 
 
 def load_forget_csv(csv_path):
-    with open(csv_path, encoding="utf-8", newline="") as csv_file:
+    # Excel starts a "CSV UTF-8" file with a byte order mark. utf-8-sig drops it.
+    with open(csv_path, encoding="utf-8-sig", newline="") as csv_file:
         reader = csv.DictReader(csv_file)
         if reader.fieldnames is None:
             raise ValueError("CSV file is empty or missing a header row")

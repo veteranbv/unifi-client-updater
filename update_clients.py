@@ -1,5 +1,6 @@
 import argparse
 import csv
+import re
 from dataclasses import dataclass
 
 from unifi import (
@@ -11,6 +12,8 @@ from unifi import (
     normalize_mac,
     validate_ip,
 )
+
+CSV_COLUMNS = ("mac_address", "name", "fixed_ip", "local_dns", "note")
 
 
 @dataclass(frozen=True)
@@ -41,9 +44,22 @@ class ReconciliationSummary:
     skipped: tuple[str, ...]
 
 
+def refuse_misspelled_columns(fieldnames):
+    """Raise if a column is not there but a lookalike is, which would be ignored."""
+
+    def letters(name):
+        return re.sub(r"[^a-z0-9]", "", name.casefold())
+
+    for column in CSV_COLUMNS:
+        for name in fieldnames:
+            if column not in fieldnames and letters(name) == letters(column):
+                raise ValueError(f"CSV column {name!r} must be named {column!r}")
+
+
 def parse_client_rows(rows, fieldnames=None):
     """Validate and normalize all client CSV rows up front before any API write."""
     if fieldnames is not None:
+        refuse_misspelled_columns(fieldnames)
         required = {"mac_address", "name"}
         missing_cols = sorted(required - set(fieldnames))
         if missing_cols:
@@ -92,11 +108,16 @@ def parse_client_rows(rows, fieldnames=None):
 
 
 def load_client_csv(csv_path):
-    with open(csv_path, encoding="utf-8", newline="") as csv_file:
+    # Excel starts a "CSV UTF-8" file with a byte order mark. utf-8-sig drops it.
+    with open(csv_path, encoding="utf-8-sig", newline="") as csv_file:
         reader = csv.DictReader(csv_file)
         if reader.fieldnames is None:
             raise ValueError("CSV file is empty or missing a header row")
-        return parse_client_rows(reader, fieldnames=reader.fieldnames)
+        specs = parse_client_rows(reader, fieldnames=reader.fieldnames)
+    ignored = [name for name in reader.fieldnames if name.strip() and name not in CSV_COLUMNS]
+    if ignored:
+        print("Ignored columns: " + ", ".join(repr(name) for name in ignored))
+    return specs
 
 
 def plan_client_updates(desired_specs, existing_clients):
