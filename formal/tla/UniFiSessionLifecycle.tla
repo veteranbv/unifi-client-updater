@@ -1,18 +1,18 @@
 ---- MODULE UniFiSessionLifecycle ----
 \* @covers: unifi.py
 \* Faithful model of Controller session, auth/CSRF custody, and method-aware
-\* retry lifecycle in unifi.py:210-384. The client body helpers in
-\* unifi.py:387-444 are covered by ClientReconciliation.tla.
+\* retry lifecycle in unifi.py:210-394. The client body helpers in
+\* unifi.py:397-454 are covered by ClientReconciliation.tla.
 EXTENDS Naturals
 
 CONSTANTS MaxRetries, MaxCalls
 
 VARIABLES
-    session_open,    \* underlying requests.Session open (unifi.py:228,269,371)
+    session_open,    \* underlying requests.Session open (unifi.py:228,269,381)
     closed,          \* Controller._closed (unifi.py:233,266)
     auth_state,      \* {"authenticated", "unauthorized", "closed"} (unifi.py:234,267,314)
-    has_cookie,      \* TOKEN cookie present in session.cookies (unifi.py:261,374)
-    has_csrf,        \* X-Csrf-Token header present (unifi.py:260,375)
+    has_cookie,      \* TOKEN cookie present in session.cookies (unifi.py:261,384)
+    has_csrf,        \* X-Csrf-Token header present (unifi.py:260,385)
     in_flight,       \* {"none", "get", "put", "post"} active request() method (unifi.py:288)
     attempt,         \* 0..MaxRetries retry index in request() loop (unifi.py:297)
     post_attempts,   \* 0..2 HTTP dispatches executed for current POST call (unifi.py:294)
@@ -36,7 +36,7 @@ TypeOK ==
     /\ calls_completed \in 0..MaxCalls
     /\ refused_calls \in 0..1
 
-\* unifi.py:358-384: connect() validates env/URL/site/cookie/CSRF before creating Controller
+\* unifi.py:368-394: connect() validates env/URL/site/cookie/CSRF before creating Controller
 Init ==
     /\ session_open = TRUE
     /\ closed = FALSE

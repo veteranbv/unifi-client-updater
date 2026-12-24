@@ -3,7 +3,7 @@
 \* @covers: unifi.py
 \* Faithful model of pre-flight CSV validation, rest/user diff planning,
 \* dry-run preview, fail-fast apply, and second-run convergence/idempotency
-\* in update_clients.py:44-282 and unifi.py:387-444.
+\* in update_clients.py:44-282 and unifi.py:397-454.
 EXTENDS Naturals
 
 CONSTANTS Macs, MaxRuns
@@ -90,7 +90,7 @@ FetchExistingFail ==
     /\ phase' = "failed"
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, remaining, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:102-168, unifi.py:431-444: pure diff plan when every existing client has _id
+\* update_clients.py:102-168, unifi.py:441-454: pure diff plan when every existing client has _id
 BuildPlanOk ==
     /\ phase = "fetched"
     /\ \A m \in Macs : controller[m] /= "absent" => m \notin missing_id
