@@ -5,7 +5,7 @@ import re
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 
 import requests
 from dotenv import load_dotenv
@@ -44,6 +44,10 @@ class UniFiAuthError(UniFiError):
 
 class UniFiRefusedError(UniFiError):
     """The controller answered HTTP 2xx but refused the request."""
+
+
+class UniFiRedirectError(UniFiError):
+    """The address redirects, so the request did not reach the API."""
 
 
 def normalize_mac(value):
@@ -179,6 +183,17 @@ def redact_secrets(text, secrets=()):
     return result
 
 
+def redirect_target(url, response):
+    """Return where a redirect points: scheme, host and port only."""
+    try:
+        parts = urlsplit(urljoin(url, response.headers.get("Location", "")))
+        host = f"[{parts.hostname}]" if ":" in (parts.hostname or "") else parts.hostname
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return "an address that could not be read"
+    return f"{parts.scheme}://{host}{port}"
+
+
 def refusal_reason(response):
     """Return why the controller refused, or None. It can refuse with HTTP 200."""
     try:
@@ -285,6 +300,8 @@ class Controller:
                     method_upper,
                     url,
                     timeout=effective_timeout,
+                    # Following a redirect can drop the body or turn a write into a read.
+                    allow_redirects=False,
                     **kwargs,
                 )
             except requests.exceptions.RequestException:
@@ -307,6 +324,14 @@ class Controller:
             ):
                 self._sleep_fn(0.25 * (2**attempt))
                 continue
+
+            if 300 <= response.status_code < 400:
+                raise UniFiRedirectError(
+                    f"{method_upper} {self.redact(url)} was redirected to "
+                    f"{self.redact(redirect_target(url, response))} "
+                    f"(HTTP {response.status_code}). UDM_URL may need the new address, "
+                    "or the session may have expired."
+                )
 
             if 200 <= response.status_code < 300:
                 reason = refusal_reason(response)
