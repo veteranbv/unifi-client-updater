@@ -1,7 +1,8 @@
 ---- MODULE UniFiSessionLifecycle ----
 \* @covers: unifi.py
 \* Faithful model of Controller session, auth/CSRF custody, and method-aware
-\* retry lifecycle in unifi.py:178-334.
+\* retry lifecycle in unifi.py:178-334. The client body helpers in
+\* unifi.py:337-394 are covered by ClientReconciliation.tla.
 EXTENDS Naturals
 
 CONSTANTS MaxRetries, MaxCalls

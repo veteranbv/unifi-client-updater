@@ -360,27 +360,38 @@ def client_body(name, fixed_ip, local_dns, note, mac=None):
     return body
 
 
+def client_update_body(name, fixed_ip, local_dns, note):
+    """Build the body for an existing client. None keeps a setting, blank clears it."""
+    body = client_body(name, fixed_ip, local_dns, note)
+    for value, fields in (
+        (fixed_ip, ("use_fixedip", "fixed_ip")),
+        (local_dns, ("local_dns_record_enabled", "local_dns_record")),
+        (note, ("noted", "note")),
+    ):
+        if value is None:
+            for field in fields:
+                del body[field]
+    return body
+
+
 def _clean_optional_str(value):
     return value.strip() if isinstance(value, str) else ""
 
 
+def client_changes(existing, desired_body):
+    """List (field, current, desired) for each field desired_body would change."""
+    changes = []
+    for field, desired in desired_body.items():
+        raw = existing.get(field)
+        current = bool(raw) if isinstance(desired, bool) else _clean_optional_str(raw)
+        if current != desired:
+            changes.append((field, current, desired))
+    return tuple(changes)
+
+
 def client_matches_body(existing, desired_body):
     """Return True when an existing controller client record matches desired_body."""
-    if not isinstance(existing, dict):
-        return False
-    existing_ip = _clean_optional_str(existing.get("fixed_ip"))
-    existing_dns = _clean_optional_str(existing.get("local_dns_record"))
-    existing_note = _clean_optional_str(existing.get("note"))
-    return (
-        _clean_optional_str(existing.get("name")) == desired_body["name"]
-        and bool(existing.get("use_fixedip", False)) == desired_body["use_fixedip"]
-        and existing_ip == desired_body["fixed_ip"]
-        and bool(existing.get("local_dns_record_enabled", False))
-        == desired_body["local_dns_record_enabled"]
-        and existing_dns == desired_body["local_dns_record"]
-        and bool(existing.get("noted", False)) == desired_body["noted"]
-        and existing_note == desired_body["note"]
-    )
+    return isinstance(existing, dict) and not client_changes(existing, desired_body)
 
 
 def write_csv(path, rows, leading):
