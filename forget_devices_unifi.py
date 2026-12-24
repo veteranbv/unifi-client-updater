@@ -2,7 +2,7 @@ import argparse
 import csv
 import sys
 
-from unifi import connect, normalize_mac
+from unifi import UniFiRefusedError, connect, normalize_mac
 
 
 def parse_forget_macs(rows, fieldnames=None):
@@ -42,10 +42,15 @@ def forget_devices(controller, macs, *, dry_run=False):
         return forgotten, failed
 
     for mac in macs:
-        response = controller.post(
-            controller.network_api("cmd/stamgr"),
-            json={"cmd": "forget-sta", "macs": [mac]},
-        )
+        try:
+            response = controller.post(
+                controller.network_api("cmd/stamgr"),
+                json={"cmd": "forget-sta", "macs": [mac]},
+            )
+        except UniFiRefusedError as exc:
+            failed.append(mac)
+            print(f"Error forgetting device {mac}: {exc}")
+            continue
         if response.status_code == 200:
             forgotten.append(mac)
             print(f"Device {mac} successfully forgotten.")

@@ -3,7 +3,7 @@ import sys
 
 import requests
 
-from unifi import UniFiError, client_body, connect
+from unifi import UniFiError, UniFiRefusedError, client_body, connect
 
 
 def generate_random_mac():
@@ -74,15 +74,18 @@ def main():
                     "cmd": "forget-sta",
                     "macs": [created_mac],
                 }
-                cleanup = controller.post(forget_url, json=forget_data)
-                if cleanup.status_code == 200:
+                try:
+                    cleanup = controller.post(forget_url, json=forget_data)
+                    forgotten = cleanup.status_code == 200
+                    reason = controller.redact(cleanup.text)
+                except UniFiRefusedError as exc:
+                    forgotten = False
+                    reason = str(exc)
+                if forgotten:
                     print(f"Test client {created_mac} successfully forgotten.")
                 else:
                     all_ok = False
-                    print(
-                        f"Error forgetting test client {created_mac}: "
-                        f"{controller.redact(cleanup.text)}"
-                    )
+                    print(f"Error forgetting test client {created_mac}: {reason}")
 
     if not all_ok:
         sys.exit(1)

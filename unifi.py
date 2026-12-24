@@ -42,6 +42,10 @@ class UniFiAuthError(UniFiError):
     """Raised when the controller rejects the session cookie or CSRF token."""
 
 
+class UniFiRefusedError(UniFiError):
+    """The controller answered HTTP 2xx but refused the request."""
+
+
 def normalize_mac(value):
     """Validate and normalize a MAC address to lowercase colon-separated form."""
     if not isinstance(value, str):
@@ -175,6 +179,19 @@ def redact_secrets(text, secrets=()):
     return result
 
 
+def refusal_reason(response):
+    """Return why the controller refused, or None. It can refuse with HTTP 200."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    meta = payload.get("meta") if isinstance(payload, dict) else None
+    if not isinstance(meta, dict) or meta.get("rc") != "error":
+        return None
+    reason = meta.get("msg")
+    return reason if isinstance(reason, str) and reason else "no reason given"
+
+
 class Controller:
     def __init__(
         self,
@@ -290,6 +307,14 @@ class Controller:
             ):
                 self._sleep_fn(0.25 * (2**attempt))
                 continue
+
+            if 200 <= response.status_code < 300:
+                reason = refusal_reason(response)
+                if reason is not None:
+                    raise UniFiRefusedError(
+                        f"UniFi refused {method_upper} {self.redact(url)}: "
+                        f"{self.redact(reason)}"
+                    )
 
             return response
 
