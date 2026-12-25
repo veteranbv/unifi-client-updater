@@ -23,6 +23,16 @@ class ColumnNameTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, f"must be named '{known}'"):
                         run(f"{header}\n{MAC},new-name,192.0.2.9\n", *args)
 
+    def test_a_column_that_is_there_twice_is_refused_before_any_write(self):
+        header = "mac_address,name,fixed_ip,local_dns,note"
+        row = f"{MAC},old-name,192.0.2.5,nas.example,rack 2"
+        for column in header.split(","):
+            for args in ((), ("--dry-run",)):
+                with self.subTest(column=column, args=args):
+                    # The last copy would win, and a blank one would clear the setting.
+                    with self.assertRaisesRegex(ValueError, f"'{column}' is there more than once"):
+                        run(f"{header},{column}\n{row},\n", *args)
+
     def test_other_columns_are_ignored_and_listed(self):
         for args in ((), ("--dry-run",)):
             with self.subTest(args=args):

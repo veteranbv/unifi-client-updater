@@ -48,13 +48,15 @@ class ReconciliationSummary:
     skipped: tuple[str, ...]
 
 
-def refuse_misspelled_columns(fieldnames):
-    """Raise if a column is not there but a lookalike is, which would be ignored."""
+def refuse_wrong_columns(fieldnames):
+    """Raise for a column that is there twice, and for a lookalike of one that is missing."""
 
     def letters(name):
         return re.sub(r"[^a-z0-9]", "", name.casefold())
 
     for column in CSV_COLUMNS:
+        if fieldnames.count(column) > 1:
+            raise ValueError(f"CSV column {column!r} is there more than once")
         for name in fieldnames:
             if column not in fieldnames and letters(name) == letters(column):
                 raise ValueError(f"CSV column {name!r} must be named {column!r}")
@@ -63,7 +65,7 @@ def refuse_misspelled_columns(fieldnames):
 def parse_client_rows(rows, fieldnames=None):
     """Validate and normalize all client CSV rows up front before any API write."""
     if fieldnames is not None:
-        refuse_misspelled_columns(fieldnames)
+        refuse_wrong_columns(fieldnames)
         required = {"mac_address", "name"}
         missing_cols = sorted(required - set(fieldnames))
         if missing_cols:

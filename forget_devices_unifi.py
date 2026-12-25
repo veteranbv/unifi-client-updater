@@ -9,6 +9,8 @@ def parse_forget_macs(rows, fieldnames=None):
     """Validate, normalize, and deduplicate MAC addresses before sending forget commands."""
     if fieldnames is not None and "mac_address" not in fieldnames:
         raise ValueError("Missing required CSV column: mac_address")
+    if fieldnames is not None and fieldnames.count("mac_address") > 1:
+        raise ValueError("CSV column 'mac_address' is there more than once")
 
     macs = []
     seen = set()
