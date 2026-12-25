@@ -13,7 +13,6 @@ UniFi Client Manager is a Python project that provides a set of scripts to autom
 - Python 3.11 or later
 - `requests` library
 - `python-dotenv` library
-- `urllib3` library
 
 ## Installation
 
@@ -22,12 +21,12 @@ UniFi Client Manager is a Python project that provides a set of scripts to autom
 2. Navigate to the project directory:
 
     ```bash
-    cd unifi-client-manager
+    cd unifi-client-updater
     ```
 3. Initialize a Python Virtual Environment (Optional):
     ```bash
-    python -m venv .
-    source ./bin/activate
+    python3 -m venv .venv
+    source .venv/bin/activate
     ```
 
     Follow your python distribution or OS-recommended method for installing the `venv` module if not already available, or skip this step.
@@ -97,7 +96,13 @@ UniFi Client Manager is a Python project that provides a set of scripts to autom
 
     Place the CSV file in the `data` directory.
 
-2. Run the `forget_devices_unifi.py` script:
+2. Preview the list. This checks the MAC addresses and forgets nothing:
+
+    ```bash
+    python forget_devices_unifi.py --dry-run
+    ```
+
+3. Run the `forget_devices_unifi.py` script:
 
     ```bash
     python forget_devices_unifi.py
@@ -148,7 +153,7 @@ UniFi Client Manager is a Python project that provides a set of scripts to autom
 ## Project Structure
 
 ```text
-unifi-client-manager/
+unifi-client-updater/
 ├── .env
 ├── .gitignore
 ├── README.md
@@ -158,6 +163,7 @@ unifi-client-manager/
 ├── get_historic_clients.py
 ├── get_unifi_devices.py
 ├── test_api.py
+├── unifi.py
 ├── update_clients.py
 └── data/
     ├── active_clients.csv
@@ -174,7 +180,9 @@ unifi-client-manager/
 - `forget_devices_unifi.py`: Script to forget devices based on MAC addresses provided in a CSV file.
 - `get_active_clients.py`: Script to retrieve the active clients from the UniFi Controller API.
 - `get_historic_clients.py`: Script to retrieve the historic or currently disconnected clients from the UniFi Controller API.
+- `get_unifi_devices.py`: Script to retrieve the UniFi devices from the UniFi Controller API.
 - `test_api.py`: Script to test the connectivity and functionality of the UniFi Controller API endpoints.
+- `unifi.py`: Code that the scripts share, such as the session and the checks of the CSV values.
 - `update_clients.py`: Script to update client information using the UniFi Controller API.
 - `data/`: Directory to store the CSV files containing client information and MAC addresses.
 
