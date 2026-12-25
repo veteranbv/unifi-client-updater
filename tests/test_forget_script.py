@@ -77,6 +77,7 @@ class ForgetScriptTests(unittest.TestCase):
     def test_a_bad_file_is_refused_before_connecting(self):
         for text, message in (
             ("", "empty or missing a header row"),
+            (f"mac_address,mac_address\n{MAC_1},{MAC_2}\n", "'mac_address' is there more than once"),
             (f"mac\n{MAC_1}\n", "Missing required CSV column: mac_address"),
             (f"mac_address\n{MAC_1}\nprinter\n", "Row 2: Invalid MAC address: 'printer'"),
         ):

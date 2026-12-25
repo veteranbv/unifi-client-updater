@@ -70,7 +70,7 @@ UniFi Client Manager is a Python project that provides a set of scripts to autom
 
     If you leave out an optional column, that setting stays as it is on existing clients. A blank cell clears the setting.
 
-    Use exactly these column names. The script refuses a name that differs only in case, spaces or punctuation, such as `Fixed IP`. It ignores any other column and lists it.
+    Use exactly these column names. The script refuses a name that differs only in case, spaces or punctuation, such as `Fixed IP`, and a column that is there twice. It ignores any other column and lists it.
 
     Place the CSV file in the `data` directory.
 
