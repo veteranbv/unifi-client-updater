@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-# Vendored from veteranbv/agent-proof-kit@67173e7
+# Vendored from veteranbv/agent-proof-kit@21d428f
 # (tools/tla/check_spec_drift.py).
 """Check TLA+ specifications for broken source anchors and git commit drift.
 
 Reads optional header annotations inside each .tla file:
-    \\* @sync-commit: <git-sha-or-ref>
+    \\* @sync-commit: <git-sha-or-tag>
     \\* @covers: <repo-relative-path>
 
 Also extracts inline path:line anchors from TLA+ comments (for example
-``\\* src/lock.py:42``) for any tracked repository path containing a directory
-separator, or bare code filenames when unambiguous. Compares each covered file
-against git history since the sync commit (or the last commit that modified the
-.tla file when @sync-commit is absent, or --pr-base in PR mode).
+``\\* src/lock.py:42`` or ``(* src/lock.py:42 *)``) for any tracked repository
+path containing a directory separator, or bare code filenames when unambiguous.
+Compares each covered file against git history since the sync commit (or the last
+commit that modified the .tla file when @sync-commit is absent, or --pr-base in
+PR mode).
 
 Exit codes:
     0  All checked specs are in sync (or only non-strict findings without --strict).
@@ -32,8 +33,9 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, NoReturn, Optional, Sequence, Set, Tuple
 
-SYNC_COMMIT_RE = re.compile(r"^\s*\\\*\s*@sync-commit:\s*(.*?)\s*$")
-COVERS_RE = re.compile(r"^\s*\\\*\s*@covers:\s*([^\s#:]+)(?::\S+)?\s*$")
+# A comment line that starts with one of these is an annotation. Stars before or
+# after it belong to the frame of a block comment.
+ANNOTATION_RE = re.compile(r"^[\s\\*]*@(sync-commit|covers):\s*(.*?)[\s*]*$")
 URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 
 _PATH_SEG = r"(?:[A-Za-z0-9_.-]|\[[A-Za-z0-9_.-]+\]|\[\[[A-Za-z0-9_.-]+\]\])+"
@@ -56,6 +58,9 @@ INLINE_CODE_ANCHOR_RE = re.compile(
 # validated against git ls-files or sync commit history).
 COMMENT_PATH_RE = re.compile(rf"(?<![\w./\]-])({_SLASH_PATH})(?!:\d|[\w/\[.\-])")
 
+# A word after the first path of an @covers line that continues the list.
+LISTED_PATH_RE = re.compile(rf"{_SLASH_PATH}|{_PATH_SEG}\.\w+")
+
 # Outside a comment: a string, a line comment or the start of a block comment.
 SPEC_TOKEN_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"|\\\*[^\n]*|\(\*')
 # Inside a block comment, which can be nested.
@@ -73,21 +78,42 @@ class KitArgumentParser(argparse.ArgumentParser):
 
 
 def _run_git(repo: Path, args: List[str]) -> Tuple[int, str, str]:
-    proc = subprocess.run(
-        ["git", "--literal-pathspecs", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        timeout=GIT_TIMEOUT_SECONDS,
-        check=False,
-    )
+    """Run Git so that personal settings do not change what it prints."""
+    options = ["--literal-pathspecs", "-c", "log.showSignature=false"]
+    try:
+        proc = subprocess.run(
+            ["git", *options, "-C", str(repo), *args],
+            capture_output=True,
+            # A file name on Linux can hold any byte.
+            encoding=sys.getfilesystemencoding(),
+            errors="surrogateescape",
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("git was not found. Install Git first.") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"git {args[0]} took longer than {GIT_TIMEOUT_SECONDS} seconds."
+        ) from exc
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _is_git_repo(repo: Path) -> bool:
-    rc, out, _ = _run_git(repo, ["rev-parse", "--show-toplevel"])
-    if rc != 0 or not out.strip():
-        return False
-    return Path(out.strip()).resolve() == repo.resolve()
+def _git_diff(repo: Path, args: List[str]) -> Tuple[int, str, str]:
+    """Compare two commits as Git does, not with the diff tool the user has set up."""
+    return _run_git(repo, ["diff", "--no-ext-diff", "--no-textconv", *args])
+
+
+def _why_not_repo_top(repo: Path) -> Optional[str]:
+    """Return None if repo is the top folder of a Git repository, or what is wrong."""
+    rc, out, err = _run_git(repo, ["rev-parse", "--show-toplevel"])
+    top = out.rstrip("\n")
+    if rc != 0 or not top:
+        return f"Git cannot use {repo}: {err.strip() or f'exit {rc}'}"
+    # samefile, because macOS accepts a path in another letter case.
+    if not os.path.samefile(top, repo):
+        return f"{repo} is inside the Git repository {top}. Pass --repo {top}"
+    return None
 
 
 def _normalize_rel_posix(path_str: str) -> str:
@@ -171,16 +197,6 @@ def _build_tracked_index(
     return tracked, basename_index
 
 
-def _comment_text(line: str) -> Optional[str]:
-    stripped = line.lstrip()
-    if stripped.startswith(r"\*"):
-        return stripped[2:]
-    idx = line.find(r"\*")
-    if idx != -1:
-        return line[idx + 2 :]
-    return None
-
-
 def _anchor_ref_label(raw_ref: str, start_line: int, end_line: Optional[int]) -> str:
     if end_line is not None:
         return f"{raw_ref}:{start_line}-{end_line}"
@@ -206,23 +222,54 @@ def _is_image_reference(repo: Path, rel: str, tracked: Set[str]) -> bool:
     return rc == 0 and not out.strip()
 
 
-def _spec_strings(text: str) -> List[str]:
-    """Return the string literals of a TLA+ module, without those in comments."""
-    found: List[str] = []
-    depth = pos = 0
+def _scan_spec(text: str) -> Tuple[List[str], List[Tuple[int, str]]]:
+    """Return the string literals and the comments of a TLA+ module.
+
+    A comment is (offset of its text, its text). A string in a comment is part of
+    the comment, and so is everything after a block comment that never ends.
+    """
+    strings: List[str] = []
+    comments: List[Tuple[int, str]] = []
+    depth = pos = opened = 0
     while True:
         pattern = BLOCK_COMMENT_EDGE_RE if depth else SPEC_TOKEN_RE
         match = pattern.search(text, pos)
         if match is None:
-            return found
+            if depth:
+                comments.append((opened, text[opened:]))
+            return strings, comments
         pos = match.end()
         token = match.group()
         if token == "(*":
+            opened = opened if depth else pos
             depth += 1
         elif token == "*)":
             depth -= 1
+            if not depth:
+                comments.append((opened, text[opened : match.start()]))
         elif token.startswith('"'):
-            found.append(token)
+            strings.append(token)
+        else:
+            comments.append((match.start() + 2, token[2:]))
+
+
+def _covers_paths(value: str, tracked: Set[str]) -> List[str]:
+    """Return the paths of an @covers line.
+
+    The first word and the first word after a comma always count, so a typo is
+    reported. Any other word counts if it is a tracked file or looks like a path.
+    The first one that does not starts an ordinary comment.
+    """
+    if not value.strip(" ,"):
+        return [""]
+    paths: List[str] = []
+    for item in value.split(","):
+        for index, word in enumerate(item.split()):
+            path = re.split("[#:]", word, maxsplit=1)[0]
+            if index and path not in tracked and not LISTED_PATH_RE.fullmatch(path):
+                return paths
+            paths.append(path)
+    return paths
 
 
 def _strings_changed(repo: Path, base: str, rel: str) -> bool:
@@ -230,7 +277,7 @@ def _strings_changed(repo: Path, base: str, rel: str) -> bool:
     found = []
     for commit in (base, "HEAD"):
         rc, text, _ = _run_git(repo, ["show", f"{commit}:{rel}"])
-        found.append(_spec_strings(text) if rc == 0 else [])
+        found.append(_scan_spec(text)[0] if rc == 0 else [])
     return found[0] != found[1]
 
 
@@ -247,7 +294,7 @@ def _validate_line_range(
 
 
 def parse_spec_references(
-    spec_path: Path,
+    spec_path: Path, tracked: Set[str]
 ) -> Tuple[
     Optional[Tuple[int, str]],
     List[str],
@@ -261,17 +308,19 @@ def parse_spec_references(
     bare_paths: List[str] = []
     text = spec_path.read_text(encoding="utf-8", errors="replace")
 
-    for lineno, line in enumerate(text.splitlines(), 1):
-        m_sync = SYNC_COMMIT_RE.match(line)
-        if m_sync and sync_annotation is None:
-            sync_annotation = (lineno, m_sync.group(1))
-            continue
-        m_cov = COVERS_RE.match(line)
-        if m_cov:
-            covers.append(m_cov.group(1))
-            continue
-        comment = _comment_text(line)
-        if comment is None:
+    comment_lines = [
+        (lineno, line)
+        for offset, comment in _scan_spec(text)[1]
+        for lineno, line in enumerate(
+            comment.split("\n"), text.count("\n", 0, offset) + 1
+        )
+    ]
+    for lineno, comment in comment_lines:
+        annotation = ANNOTATION_RE.match(comment)
+        if annotation and annotation.group(1) == "covers":
+            covers.extend(_covers_paths(annotation.group(2), tracked))
+        elif annotation and sync_annotation is None:
+            sync_annotation = (lineno, annotation.group(2))
             continue
         sanitized = URL_RE.sub(" ", comment)
         line_anchors: Dict[int, Tuple[str, int, Optional[int]]] = {}
@@ -289,6 +338,26 @@ def parse_spec_references(
             # A path can end a sentence: "Models src/app.py."
             bare_paths.append(m_path.group(1).rstrip("."))
     return sync_annotation, covers, anchors, bare_paths
+
+
+def _history_ends_at(repo: Path, commit: str) -> bool:
+    """True if a shallow clone cut the history off at this commit.
+
+    Git shows every file as added there, whenever it really changed.
+    """
+    rc, out, _ = _run_git(repo, ["rev-parse", "--git-path", "shallow"])
+    shallow = repo / out.strip()
+    return (
+        rc == 0
+        and shallow.is_file()
+        and commit in shallow.read_text(encoding="utf-8").split()
+    )
+
+
+def _is_tag(repo: Path, ref: str) -> bool:
+    """True if Git reads this name as a tag: v1, tags/v1 or refs/tags/v1."""
+    name = "refs/tags/" + re.sub(r"^(refs/)?tags/", "", ref)
+    return _run_git(repo, ["show-ref", "--verify", "-q", name])[0] == 0
 
 
 def _resolve_pr_merge_base(
@@ -336,12 +405,9 @@ def check_spec(
     except ValueError:
         spec_label = str(spec_resolved)
 
-    if not _is_git_repo(repo_resolved):
-        return {
-            "spec": spec_label,
-            "status": "error",
-            "error": f"Not a git repository: {repo_resolved}",
-        }
+    repo_problem = _why_not_repo_top(repo_resolved)
+    if repo_problem is not None:
+        return {"spec": spec_label, "status": "error", "error": repo_problem}
     if not spec_resolved.is_file():
         return {
             "spec": spec_label,
@@ -376,7 +442,7 @@ def check_spec(
             }
 
     sync_annotation, explicit_covers, anchors, bare_paths = parse_spec_references(
-        spec_resolved
+        spec_resolved, tracked_files
     )
     sync_commit: Optional[str] = None
     sync_source = "explicit"
@@ -390,8 +456,11 @@ def check_spec(
                     "@sync-commit annotation."
                 ),
             }
+        # A merge commit counts as one change, like a squash. The commits of the pull
+        # request itself were checked against its base.
         rc, out, err = _run_git(
-            repo_resolved, ["log", "-n", "1", "--format=%H", "--", spec_rel]
+            repo_resolved,
+            ["log", "-n", "1", "--first-parent", "--format=%H", "--", spec_rel],
         )
         if rc != 0:
             return {
@@ -416,6 +485,13 @@ def check_spec(
             resolved_sha = out.strip()
             if rc != 0 or not re.fullmatch(r"[0-9a-fA-F]{40}", resolved_sha):
                 invalid_reason = "explicit @sync-commit not found in git history"
+            elif not resolved_sha.startswith(raw_sync.lower()) and not _is_tag(
+                repo_resolved, raw_sync
+            ):
+                invalid_reason = (
+                    "@sync-commit must be a commit hash or a tag; a branch or HEAD "
+                    "moves along with the code and hides every change"
+                )
             else:
                 rc_anc, _, _ = _run_git(
                     repo_resolved,
@@ -469,7 +545,11 @@ def check_spec(
         full = _safe_repo_file(repo_resolved, rel) if norm is not None else None
         if norm is None or full is None:
             broken.append(
-                {"spec_line": 0, "ref": rel, "reason": "covered file missing or unsafe"}
+                {
+                    "spec_line": 0,
+                    "ref": rel or "@covers:",
+                    "reason": "covered file missing or unsafe",
+                }
             )
         elif norm not in tracked_files:
             broken.append(
@@ -482,7 +562,7 @@ def check_spec(
         else:
             covered.add(norm)
 
-    seen_bare: Set[str] = set()
+    seen_bare: Set[Optional[str]] = {_is_safe_rel(rel) for rel in explicit_covers}
     for rel in bare_paths:
         norm = _is_safe_rel(rel)
         if norm is None or norm in seen_bare:
@@ -591,10 +671,9 @@ def check_spec(
         assert spec_rel is not None
         # Ignore whitespace-only and blank-line-only spec diffs in PR mode, except
         # inside a string, where a space is part of the value.
-        rc_spec_diff, _, err_spec_diff = _run_git(
+        rc_spec_diff, _, err_spec_diff = _git_diff(
             repo_resolved,
             [
-                "diff",
                 "-w",
                 "-b",
                 "--ignore-blank-lines",
@@ -620,10 +699,9 @@ def check_spec(
 
         if covered:
             sorted_covered = sorted(covered)
-            rc_diff, out_diff, err_diff = _run_git(
+            rc_diff, out_diff, err_diff = _git_diff(
                 repo_resolved,
                 [
-                    "diff",
                     "-z",
                     "--name-only",
                     pr_merge_base,
@@ -668,6 +746,18 @@ def check_spec(
                         sha, subject = row.split("\t", 1)
                         stale_commits.append({"sha": sha[:12], "subject": subject})
     elif sync_commit and covered:
+        if sync_source == "git_last_modified" and _history_ends_at(
+            repo_resolved, sync_commit
+        ):
+            return {
+                "spec": spec_label,
+                "status": "error",
+                "error": (
+                    "This shallow clone does not show when the spec last changed. "
+                    "Run 'git fetch --unshallow', or set 'fetch-depth: 0' in "
+                    "actions/checkout."
+                ),
+            }
         sorted_covered = sorted(covered)
         rc, out, _ = _run_git(
             repo_resolved,
@@ -684,12 +774,12 @@ def check_spec(
                 if "\t" in row:
                     sha, subject = row.split("\t", 1)
                     stale_commits.append({"sha": sha[:12], "subject": subject})
-        rc_diff, out_diff, _ = _run_git(
+        rc_diff, out_diff, _ = _git_diff(
             repo_resolved,
-            ["diff", "--name-only", sync_commit, "HEAD", "--", *sorted_covered],
+            ["-z", "--name-only", sync_commit, "HEAD", "--", *sorted_covered],
         )
         if rc_diff == 0:
-            diff_changed_files = [p.strip() for p in out_diff.splitlines() if p.strip()]
+            diff_changed_files = [p for p in out_diff.split("\0") if p]
         if rc != 0 and rc_diff != 0:
             return {
                 "spec": spec_label,
@@ -765,27 +855,39 @@ def run_drift_check(
     helper_modules: Sequence[str] = (),
 ) -> Tuple[Dict[str, Any], int]:
     """Run drift checks across a repository and return (payload, exit_code)."""
+    try:
+        return _run_drift_check(repo, specs, strict, pr_base, excludes, helper_modules)
+    except RuntimeError as exc:
+        return {"status": "error", "error": str(exc)}, 1
+
+
+def _run_drift_check(
+    repo: Path,
+    specs: Optional[Sequence[Path]],
+    strict: bool,
+    pr_base: Optional[str],
+    excludes: Sequence[str],
+    helper_modules: Sequence[str],
+) -> Tuple[Dict[str, Any], int]:
     resolved_repo = repo.resolve()
     if not resolved_repo.is_dir():
         return {"status": "error", "error": f"Repo directory not found: {repo}"}, 1
-    if not _is_git_repo(resolved_repo):
-        return {"status": "error", "error": f"Not a git repository: {repo}"}, 1
+    repo_problem = _why_not_repo_top(resolved_repo)
+    if repo_problem is not None:
+        return {"status": "error", "error": repo_problem}, 1
     if pr_base is not None:
         _, pr_base_err = _resolve_pr_merge_base(resolved_repo, pr_base)
         if pr_base_err is not None:
             return {"status": "error", "error": pr_base_err}, 1
 
-    try:
-        tracked_files, basename_index = _build_tracked_index(resolved_repo)
-        target_specs = (
-            list(specs)
-            if specs
-            else discover_specs(
-                resolved_repo, excludes=excludes, tracked_files=tracked_files
-            )
+    tracked_files, basename_index = _build_tracked_index(resolved_repo)
+    target_specs = (
+        list(specs)
+        if specs
+        else discover_specs(
+            resolved_repo, excludes=excludes, tracked_files=tracked_files
         )
-    except RuntimeError as exc:
-        return {"status": "error", "error": str(exc)}, 1
+    )
 
     helper_set = {_normalize_rel_posix(h) for h in helper_modules if h.strip()}
     line_count_cache: Dict[str, int] = {}
@@ -850,6 +952,11 @@ def run_drift_check(
     return payload, exit_code
 
 
+def _commit_list(shas: Sequence[str]) -> str:
+    more = f" and {len(shas) - 5} more" if len(shas) > 5 else ""
+    return f"commit{'s' if len(shas) > 1 else ''} {', '.join(shas[:5])}{more}"
+
+
 def format_text(payload: Dict[str, Any]) -> str:
     if "error" in payload and "specs" not in payload:
         return f"error: {payload['error']}"
@@ -868,7 +975,22 @@ def format_text(payload: Dict[str, Any]) -> str:
         if row.get("pr_spec_updated"):
             extra += " pr_spec_updated=true"
         lines.append(f"  [{row['status']}] {row['spec']}{extra}")
-    return "\n".join(lines)
+        if row.get("error"):
+            lines.append(f"    {row['error']}")
+        for item in row.get("broken_anchors") or []:
+            lines.append(f"    {item['ref']}: {item['reason']}")
+        for item in row.get("ambiguous_anchors") or []:
+            candidates = " or ".join(item["candidates"])
+            lines.append(f"    {item['ref']}: could be {candidates}")
+        if row["status"] == "unanchored":
+            lines.append("    names no tracked source file; add '\\* @covers: <path>'")
+        if row["status"] == "stale":
+            changed = ", ".join(row["diff_changed_files"] or row["covered_files"])
+            shas = [item["sha"] for item in row["stale_commits"]]
+            commits = f" ({_commit_list(shas)})" if shas else ""
+            lines.append(f"    {changed} changed after the spec{commits}")
+    # print() refuses the bytes of a file name that is not UTF-8.
+    return "\n".join(lines).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def build_parser() -> argparse.ArgumentParser:
