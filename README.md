@@ -67,7 +67,7 @@ UniFi Client Manager is a Python project that provides a set of scripts to autom
     - `local_dns` (optional): The local DNS record to assign to the client device.
     - `note` (optional): The note to assign to the client device.
 
-    If you leave out an optional column, that setting stays as it is on existing clients. A blank cell clears the setting.
+    If you leave out an optional column, that setting stays as it is on existing clients. A blank cell clears the setting. Both CSV scripts reject the entire file before connecting if a data row has fewer or more cells than its header. Row numbers start at 1 after the header.
 
     Use exactly these column names. The script refuses a name that differs only in case, spaces or punctuation, such as `Fixed IP`, and a column that is there twice. It ignores any other column and lists it.
 
@@ -189,7 +189,7 @@ unifi-client-updater/
 ## Notes
 
 - The scripts assume you have the necessary permissions to perform these actions on your UDM SE.
-- The scripts disable SSL verification to handle self-signed certificates. Adjust the code accordingly based on your specific setup and security requirements.
+- Use HTTPS. The scripts verify certificates by default. For a private CA, set `UNIFI_CA_CERT` to the path of its PEM bundle. Only for temporary testing, `UNIFI_TLS_VERIFY=insecure` disables certificate and hostname checks and can expose session credentials. Remove it or set it to `true` to restore verification. Insecure mode cannot be combined with a CA bundle.
 - The `.env` file and the `data` directory are ignored by version control to prevent sensitive information from being accidentally committed.
 
 ## Acknowledgements

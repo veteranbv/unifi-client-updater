@@ -99,9 +99,13 @@ class MissingColumnTests(unittest.TestCase):
                     writes, [("PUT", "rest/user/id-1", {"name": "old-name", **fields})]
                 )
 
-    def test_row_shorter_than_the_header_keeps_the_missing_cells(self):
-        writes, _ = run(f"mac_address,name,fixed_ip,local_dns,note\n{MAC},new-name\n")
-        self.assertEqual(writes, [("PUT", "rest/user/id-1", {"name": "new-name"})])
+    def test_explicit_blanks_clear_all_settings(self):
+        writes, _ = run(f"mac_address,name,fixed_ip,local_dns,note\n{MAC},new-name,,,\n")
+        self.assertEqual(writes, [("PUT", "rest/user/id-1", {
+            "name": "new-name", "fixed_ip": "", "use_fixedip": False,
+            "local_dns_record": "", "local_dns_record_enabled": False,
+            "note": "", "noted": False,
+        })])
 
     def test_new_client_still_gets_every_field(self):
         writes, _ = run(f"mac_address,name\n{MAC},cam\n", clients=[])

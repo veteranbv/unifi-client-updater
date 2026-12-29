@@ -21,24 +21,38 @@ SCRIPTS = (
 
 class ConnectTests(unittest.TestCase):
     def setUp(self):
-        self.saved = {key: os.environ.get(key) for key in ENV_KEYS}
+        patch_env = mock.patch.dict(os.environ)
+        patch_env.start()
+        self.addCleanup(patch_env.stop)
+        os.environ.pop("UNIFI_TLS_VERIFY", None)
+        os.environ.pop("UNIFI_CA_CERT", None)
+        dotenv = mock.patch("unifi.load_dotenv")
+        dotenv.start()
+        self.addCleanup(dotenv.stop)
         os.environ["UDM_URL"] = "https://192.168.1.1:8443/"
         os.environ["UDM_SITE"] = "default"
         os.environ["CSRF_TOKEN"] = "csrf-token"
         os.environ["SESSION_COOKIE"] = "TOKEN=abc=def="
 
-    def tearDown(self):
-        for key, value in self.saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+    def test_tls_settings(self):
+        os.environ["UNIFI_CA_CERT"] = "/private/controller.pem"
+        with connect() as controller:
+            self.assertEqual(controller.session.verify, "/private/controller.pem")
+        os.environ["UNIFI_TLS_VERIFY"] = "insecure"
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            connect()
+        del os.environ["UNIFI_CA_CERT"]
+        with connect() as controller:
+            self.assertIs(controller.session.verify, False)
+        os.environ["UNIFI_TLS_VERIFY"] = "typo"
+        with self.assertRaisesRegex(ValueError, "UNIFI_TLS_VERIFY"):
+            connect()
 
     def test_cookie_keeps_equals_and_host_omits_port(self):
         controller = connect()
         self.assertEqual(controller.url, "https://192.168.1.1:8443")
         self.assertEqual(controller.site, "default")
-        self.assertFalse(controller.session.verify)
+        self.assertIs(controller.session.verify, True)
         self.assertEqual(controller.session.headers["X-Csrf-Token"], "csrf-token")
         cookies = [
             (cookie.name, cookie.value, cookie.domain)

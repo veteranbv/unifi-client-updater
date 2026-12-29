@@ -3,7 +3,7 @@
 \* @covers: unifi.py
 \* Faithful model of pre-flight CSV validation, rest/user diff planning,
 \* dry-run preview, fail-fast apply, and second-run convergence/idempotency
-\* in update_clients.py:51-317 and unifi.py:412-469.
+\* in update_clients.py:52-319 and unifi.py:418-486.
 EXTENDS Naturals
 
 CONSTANTS Macs, MaxRuns
@@ -11,14 +11,14 @@ CONSTANTS Macs, MaxRuns
 VARIABLES
     phase,               \* {"idle", "validated", "fetched", "planned", "applying", "failed", "done"}
     run,                 \* 1..MaxRuns reconciliation attempt number
-    dry_run,             \* BOOLEAN (--dry-run preview mode, update_clients.py:221-236)
-    csv_valid,           \* BOOLEAN (pre-flight MAC/IP/header/duplicate check, update_clients.py:51-113)
+    dry_run,             \* BOOLEAN (--dry-run preview mode, update_clients.py:224-239)
+    csv_valid,           \* BOOLEAN (pre-flight MAC/IP/header/width/duplicate check, update_clients.py:52-111)
     desired,             \* [Macs -> {"v1", "v2"}] desired normalized client payload per MAC
     controller,          \* [Macs -> {"absent", "v1", "v2"}] remote rest/user state
-    missing_id,          \* SUBSET Macs (remote record missing _id, update_clients.py:156-158)
+    missing_id,          \* SUBSET Macs (remote record missing or unsafe _id, update_clients.py:127-131,161)
     plan,                \* [Macs -> {"none", "noop", "update", "create"}]
     remaining,           \* SUBSET Macs actions not yet processed in apply loop
-    created_in_run,      \* SUBSET Macs created via POST in current run (update_clients.py:219,248-251)
+    created_in_run,      \* SUBSET Macs created via POST in current run (update_clients.py:222,250-253)
     create_count,        \* [Macs -> 0..2] cumulative POST rest/user calls per MAC across runs
     write_count,         \* 0..6 cumulative PUT+POST calls across runs
     writes_in_run,       \* 0..2 PUT+POST calls in current run
@@ -64,33 +64,33 @@ Init ==
     /\ writes_in_run = 0
     /\ converged_before_run = (\A m \in Macs : controller[m] = desired[m])
 
-\* update_clients.py:51-126,300: load_client_csv validates every row up front
+\* update_clients.py:52-124,302: load_client_csv validates every row up front
 ValidateCsvPass ==
     /\ phase = "idle"
     /\ csv_valid = TRUE
     /\ phase' = "validated"
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, remaining, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:51-126,300: invalid MAC, IP, missing or misspelled header, or duplicate MAC aborts pre-flight
+\* update_clients.py:52-124,302: invalid row width (unifi.py:478-485), MAC, IP, missing or misspelled header, or duplicate MAC aborts pre-flight
 ValidateCsvFail ==
     /\ phase = "idle"
     /\ csv_valid = FALSE
     /\ phase' = "failed"
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, remaining, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:302-305: GET rest/user succeeds
+\* update_clients.py:304-307: GET rest/user succeeds
 FetchExistingOk ==
     /\ phase = "validated"
     /\ phase' = "fetched"
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, remaining, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:303-304: GET rest/user fails, is refused or is redirected before any write
+\* update_clients.py:305-306: GET rest/user fails, is refused or is redirected before any write
 FetchExistingFail ==
     /\ phase = "validated"
     /\ phase' = "failed"
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, remaining, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:129-195, unifi.py:456-469: pure diff plan when every existing client has _id
+\* update_clients.py:134-198, unifi.py:462-475: pure diff plan when every existing client has a safe _id
 BuildPlanOk ==
     /\ phase = "fetched"
     /\ \A m \in Macs : controller[m] /= "absent" => m \notin missing_id
@@ -101,21 +101,21 @@ BuildPlanOk ==
     /\ phase' = "planned"
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, remaining, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:156-158: existing client missing _id fails closed before any write
+\* update_clients.py:127-131,161: existing client missing or unsafe _id fails closed before any write
 BuildPlanMissingIdFail ==
     /\ phase = "fetched"
     /\ \E m \in Macs : controller[m] /= "absent" /\ m \in missing_id
     /\ phase' = "failed"
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, remaining, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:221-236: --dry-run previews actions and issues zero PUT/POST writes
+\* update_clients.py:224-239: --dry-run previews actions and issues zero PUT/POST writes
 FinishDryRun ==
     /\ phase = "planned"
     /\ dry_run = TRUE
     /\ phase' = "done"
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, remaining, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:238: enter apply loop when dry_run = FALSE
+\* update_clients.py:241: enter apply loop when dry_run = FALSE
 StartApply ==
     /\ phase = "planned"
     /\ dry_run = FALSE
@@ -123,7 +123,7 @@ StartApply ==
     /\ remaining' = Macs
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:239-241: noop action skips HTTP write
+\* update_clients.py:242-244: noop action skips HTTP write
 ApplyNoop(m) ==
     /\ phase = "applying"
     /\ m \in remaining
@@ -131,7 +131,7 @@ ApplyNoop(m) ==
     /\ remaining' = remaining \ {m}
     /\ UNCHANGED <<phase, run, dry_run, csv_valid, desired, controller, missing_id, plan, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:242-246: PUT rest/user/{_id} updates drifted client
+\* update_clients.py:245-248: PUT rest/user/{_id} updates drifted client
 ApplyUpdateOk(m) ==
     /\ phase = "applying"
     /\ m \in remaining
@@ -144,7 +144,7 @@ ApplyUpdateOk(m) ==
     /\ writes_in_run' = writes_in_run + 1
     /\ UNCHANGED <<phase, run, dry_run, csv_valid, desired, missing_id, plan, created_in_run, create_count, converged_before_run>>
 
-\* update_clients.py:247-252: POST rest/user creates absent client once
+\* update_clients.py:249-254: POST rest/user creates absent client once
 ApplyCreateOk(m) ==
     /\ phase = "applying"
     /\ m \in remaining
@@ -161,7 +161,7 @@ ApplyCreateOk(m) ==
     /\ writes_in_run' = writes_in_run + 1
     /\ UNCHANGED <<phase, run, dry_run, csv_valid, desired, missing_id, plan, converged_before_run>>
 
-\* update_clients.py:198-211,245,250: HTTP failure, auth failure, refusal or redirect during PUT/POST aborts loop fail-fast
+\* update_clients.py:201-214,247,252: HTTP failure, auth failure, refusal or redirect during PUT/POST aborts loop fail-fast
 ApplyWriteFailFast(m) ==
     /\ phase = "applying"
     /\ m \in remaining
@@ -170,7 +170,7 @@ ApplyWriteFailFast(m) ==
     /\ remaining' = {}
     /\ UNCHANGED <<run, dry_run, csv_valid, desired, controller, missing_id, plan, created_in_run, create_count, write_count, writes_in_run, converged_before_run>>
 
-\* update_clients.py:256-261: all planned actions processed
+\* update_clients.py:258-263: all planned actions processed
 FinishApply ==
     /\ phase = "applying"
     /\ remaining = {}
