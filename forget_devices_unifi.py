@@ -2,7 +2,7 @@ import argparse
 import csv
 import sys
 
-from unifi import UniFiRefusedError, connect, normalize_mac
+from unifi import UniFiRefusedError, connect, normalize_mac, validate_csv_row
 
 
 def parse_forget_macs(rows, fieldnames=None):
@@ -15,8 +15,7 @@ def parse_forget_macs(rows, fieldnames=None):
     macs = []
     seen = set()
     for index, row in enumerate(rows, start=1):
-        if not isinstance(row, dict):
-            raise ValueError(f"Row {index}: expected mapping")
+        validate_csv_row(row, fieldnames, index)
         try:
             mac = normalize_mac(row.get("mac_address"))
         except ValueError as exc:

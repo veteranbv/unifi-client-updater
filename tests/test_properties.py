@@ -613,3 +613,31 @@ def test_flatten_device_preserves_leaf_values_without_mutation(device):
                 assert flat[f"{key}.{sub_key}"] == sub_val
         else:
             assert flat[key] == value
+
+
+@given(width=st.integers(2, 5), cells=st.integers(1, 9))
+@example(width=5, cells=2)
+@example(width=5, cells=6)
+def test_csv_width_matches_header(width, cells):
+    header = ",".join(update_clients.CSV_COLUMNS[:width])
+    data = ",".join((["020000000001", "name"] + [""] * 7)[:cells])
+    for parse in (update_clients.parse_client_rows, forget_devices_unifi.parse_forget_macs):
+        reader = csv.DictReader([header, data])
+        try:
+            rows = parse(reader, reader.fieldnames)
+        except ValueError as exc:
+            assert cells != width and "Row 1:" in str(exc)
+        else:
+            assert cells == width and len(rows) == 1
+
+
+@given(value=st.one_of(st.text(), st.from_regex(r"[A-Za-z0-9_-]+", fullmatch=True)))
+@example(value="../cmd/stamgr")
+def test_client_id_is_one_segment(value):
+    valid = bool(value) and value.isascii() and all(c.isalnum() or c in "_-" for c in value)
+    try:
+        result = update_clients.validate_client_id(value)
+    except ValueError:
+        assert not valid
+    else:
+        assert valid and result == value

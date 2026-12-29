@@ -14,6 +14,7 @@ from unifi import (
     connect,
     normalize_mac,
     refusal_reason,
+    validate_csv_row,
     validate_ip,
 )
 
@@ -74,10 +75,7 @@ def parse_client_rows(rows, fieldnames=None):
     specs = []
     seen_macs = set()
     for index, row in enumerate(rows, start=1):
-        if not isinstance(row, dict):
-            raise ValueError(f"Row {index}: expected mapping")
-        if None in row:
-            raise ValueError(f"Row {index}: contains unexpected extra columns")
+        validate_csv_row(row, fieldnames, index)
         raw_mac = row.get("mac_address")
         raw_name = row.get("name")
         try:
@@ -126,6 +124,13 @@ def load_client_csv(csv_path):
     return specs
 
 
+def validate_client_id(value):
+    """Require one opaque path segment without trimming controller data."""
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+        raise ValueError("Missing or invalid client _id")
+    return value
+
+
 def plan_client_updates(desired_specs, existing_clients):
     """Compute a deterministic create/update/noop plan without mutating remote state."""
     existing_by_mac = {}
@@ -153,16 +158,14 @@ def plan_client_updates(desired_specs, existing_clients):
 
         existing = existing_by_mac.get(mac)
         if existing is not None:
-            client_id = existing.get("_id")
-            if not isinstance(client_id, str) or not client_id.strip():
-                raise ValueError(f"Existing client {mac} is missing _id")
+            client_id = validate_client_id(existing.get("_id"))
             body = client_update_body(spec.name, spec.fixed_ip, spec.local_dns, spec.note)
             if client_matches_body(existing, body):
                 actions.append(
                     ClientAction(
                         kind="noop",
                         mac=mac,
-                        client_id=client_id.strip(),
+                        client_id=client_id,
                         body=body,
                     )
                 )
@@ -171,7 +174,7 @@ def plan_client_updates(desired_specs, existing_clients):
                     ClientAction(
                         kind="update",
                         mac=mac,
-                        client_id=client_id.strip(),
+                        client_id=client_id,
                         body=body,
                         changes=client_changes(existing, body),
                     )
@@ -240,9 +243,8 @@ def apply_client_plan(controller, actions, *, dry_run=False):
             skipped.append(action.mac)
             continue
         if action.kind == "update":
-            if not action.client_id:
-                raise ValueError(f"Update action for {action.mac} is missing client_id")
-            send_write(controller, controller.put, f"rest/user/{action.client_id}", action)
+            client_id = validate_client_id(action.client_id)
+            send_write(controller, controller.put, f"rest/user/{client_id}", action)
             updated.append(action.mac)
         elif action.kind == "create":
             if action.mac in created_macs:

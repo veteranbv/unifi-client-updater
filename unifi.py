@@ -395,7 +395,13 @@ def connect():
 
     session = requests.Session()
     try:
-        session.verify = False
+        mode = os.getenv("UNIFI_TLS_VERIFY", "true").strip().lower()
+        ca_cert = os.getenv("UNIFI_CA_CERT", "").strip()
+        if mode not in ("true", "insecure"):
+            raise ValueError("UNIFI_TLS_VERIFY must be true or insecure")
+        if ca_cert and mode == "insecure":
+            raise ValueError("UNIFI_CA_CERT conflicts with insecure mode")
+        session.verify = ca_cert or mode == "true"
         session.cookies.set("TOKEN", token, domain=cookie_domain(host), path="/")
         session.headers["X-Csrf-Token"] = csrf_token
     except BaseException:
@@ -467,6 +473,16 @@ def client_changes(existing, desired_body):
 def client_matches_body(existing, desired_body):
     """Return True when an existing controller client record matches desired_body."""
     return isinstance(existing, dict) and not client_changes(existing, desired_body)
+
+
+def validate_csv_row(row, fieldnames, index):
+    """DictReader stores overflow under None and pads missing cells with None."""
+    if not isinstance(row, dict):
+        raise ValueError(f"Row {index}: expected mapping")
+    if None in row:
+        raise ValueError(f"Row {index}: contains unexpected extra columns")
+    if fieldnames is not None and any(row.get(key) is None for key in fieldnames):
+        raise ValueError(f"Row {index}: too few columns, expected {len(fieldnames)}")
 
 
 def write_csv(path, rows, leading):
